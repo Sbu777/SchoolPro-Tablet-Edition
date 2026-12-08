@@ -1,7 +1,7 @@
 import streamlit as st
 import pandas as pd
 
-st.set_page_config(page_title="SchoolPro SA - Tablet Edition", layout="wide", page_title="SchoolPro SA")
+st.set_page_config(page_title="SchoolPro SA - Tablet Edition", layout="wide")
 
 # --- TABLET STYLE - BIG BUTTONS ---
 st.markdown("""
