@@ -1,7 +1,7 @@
 import streamlit as st
 import pandas as pd
 
-st.set_page_config(page_title="SchoolPro SA - Tablet Edition", layout="wide")
+st.set_page_config(page_title="SchoolPro SA - Real School System", layout="wide")
 
 st.markdown("""
 <style>
@@ -20,142 +20,150 @@ USERS = {
     "principal1": {"pass": "1234", "role": "Principal", "name": "Mrs Nkosi", "school": "eManzana High"},
 }
 
+# --- REAL DATA - THIS IS WHERE REAL SCHOOL DATA LIVES ---
 if "user" not in st.session_state: st.session_state.user = None
 if "attendance" not in st.session_state: st.session_state.attendance = {}
-if "quiz_score" not in st.session_state: st.session_state.quiz_score = None
+if "tasks" not in st.session_state:
+    st.session_state.tasks = [{"title": "Maths - Page 45 Ex 1-10", "subject": "Maths", "due": "Tomorrow", "done_by": []}]
+if "marks" not in st.session_state:
+    # REAL MARKS TABLE - Teacher edits this, it becomes statistics
+    st.session_state.marks = pd.DataFrame([
+        {"Learner": "Thabo Mokoena", "Maths": 72, "Siswati": 81, "Science": 68, "English": 75, "LO": 88},
+        {"Learner": "Zanele Nkosi", "Maths": 85, "Siswati": 90, "Science": 78, "English": 82, "LO": 91},
+        {"Learner": "Sibusiso Dlamini", "Maths": 45, "Siswati": 58, "Science": 52, "English": 49, "LO": 60},
+        {"Learner": "Nokuthula Maseko", "Maths": 63, "Siswati": 70, "Science": 65, "English": 71, "LO": 74},
+        {"Learner": "Bongani Shabangu", "Maths": 38, "Siswati": 44, "Science": 41, "English": 39, "LO": 55},
+    ])
 if "fees" not in st.session_state:
     st.session_state.fees = {"Thabo Mokoena": 500, "Zanele Nkosi": 0, "Sibusiso Dlamini": 1200, "Nokuthula Maseko": 250, "Bongani Shabangu": 800}
-if "tasks" not in st.session_state:
-    st.session_state.tasks = [
-        {"title": "Maths - Page 45 Exercise 1-10", "subject": "Maths", "due": "Tomorrow", "done_by": []},
-        {"title": "Siswati - Read Chapter 5 + Summary", "subject": "Siswati", "due": "Friday", "done_by": []},
-    ]
-if "task_done" not in st.session_state: st.session_state.task_done = {}
 
-# --- LOGIN ---
 if not st.session_state.user:
     st.markdown("<h1 style='text-align:center;'>🏫 SchoolPro SA</h1>", unsafe_allow_html=True)
-    st.markdown("<h3 style='text-align:center;'>Tablet Edition | Tasks | Fees | Attendance | Quiz</h3>", unsafe_allow_html=True)
-    col1, col2, col3 = st.columns([1,2,1])
-    with col2:
-        username = st.text_input("Username", placeholder="e.g. learner1")
-        password = st.text_input("PIN", type="password", placeholder="****")
+    st.markdown("<h3 style='text-align:center;'>REAL Marks | REAL Statistics | REAL Performance</h3>", unsafe_allow_html=True)
+    c1,c2,c3 = st.columns([1,2,1])
+    with c2:
+        u = st.text_input("Username")
+        p = st.text_input("PIN", type="password")
         if st.button("LOGIN ➡️"):
-            if username in USERS and USERS[username]["pass"] == password:
-                st.session_state.user = USERS[username]
+            if u in USERS and USERS[u]["pass"]==p:
+                st.session_state.user = USERS[u]
                 st.rerun()
-            else: st.error("Wrong login. Try learner1 / 1234")
-        st.info("DEMO: learner1 / 1234 | parent1 / 1234 | teacher1 / 1234 | principal1 / 1234")
+            else: st.error("Wrong login")
+        st.info("learner1 / 1234 | parent1 / 1234 | teacher1 / 1234 | principal1 / 1234")
     st.stop()
 
 user = st.session_state.user
-st.sidebar.markdown(f"👤 **{user['name']}**\n\nRole: **{user['role']}**")
+st.sidebar.markdown(f"👤 **{user['name']}** - {user['role']}")
 if st.sidebar.button("Log Out"):
-    st.session_state.user = None
+    st.session_state.user=None
     st.rerun()
 
-# === LEARNER - SEE TASKS + DO THEM ===
-if user["role"] == "Learner":
-    st.markdown(f"# Hello {user['name']} 👋")
-    st.markdown(f"### {user['grade']} | eManzana High")
-    c1, c2, c3 = st.columns(3)
-    with c1: st.markdown("<div class='big-card'><h1>72%</h1><p>Maths Average</p></div>", unsafe_allow_html=True)
-    with c2: st.markdown(f"<div class='orange-card'><h1>{len(st.session_state.tasks)}</h1><p>Tasks Given</p></div>", unsafe_allow_html=True)
-    with c3: st.markdown("<div class='green-card'><h1>95%</h1><p>Attendance</p></div>", unsafe_allow_html=True)
+df_marks = st.session_state.marks
+df_marks["Average"] = df_marks[["Maths","Siswati","Science","English","LO"]].mean(axis=1).round(1)
+df_marks["Status"] = df_marks["Average"].apply(lambda x: "✅ PASS" if x>=50 else "🔴 FAIL - NEEDS HELP")
 
-    st.markdown("### 📝 My Tasks - From My Teacher")
-    for i, task in enumerate(st.session_state.tasks):
-        is_done = user['name'] in task['done_by']
-        status_emoji = "✅ DONE" if is_done else "⏳ NOT DONE"
-        st.markdown(f"**{task['subject']}** - {task['title']} | Due: {task['due']} | **{status_emoji}**")
-        if not is_done:
-            if st.button(f"Mark as DONE ✅ - {task['title']}", key=f"done_{i}"):
-                task['done_by'].append(user['name'])
-                st.success("Well done! Teacher will see you finished!")
-                st.balloons()
-                st.rerun()
-        st.divider()
+# === TEACHER - ENTER REAL MARKS ===
+if user["role"]=="Teacher":
+    st.markdown(f"# Hello {user['name']} - Grade 10A Marks Record 📚")
+    st.markdown("### ✏️ Enter REAL Marks - This Updates Everything")
+    st.info("Edit the numbers directly in the table below. Click SAVE. Principal and Parent will see new statistics instantly.")
+    edited = st.data_editor(df_marks[["Learner","Maths","Siswati","Science","English","LO"]], use_container_width=True, num_rows="dynamic")
+    if st.button("SAVE MARKS & UPDATE STATISTICS 💾"):
+        # Save back
+        new_df = edited.copy()
+        new_df["Average"] = new_df[["Maths","Siswati","Science","English","LO"]].mean(axis=1).round(1)
+        st.session_state.marks = new_df
+        st.success("Marks Saved! Statistics Updated for Principal & Parents!")
+        st.balloons()
+        st.rerun()
 
-    st.markdown("### 📘 Quick Maths Quiz")
-    q1 = st.radio("1) What is 12 x 3 ?", ["30", "36", "42"])
-    if st.button("SUBMIT QUIZ ✅"):
-        score = 1 if q1=="36" else 0
-        st.session_state.quiz_score = score
-        st.success(f"You got {score}/1!")
-
-    st.markdown("### 📄 My Report")
-    report_text = f"Learner: {user['name']}\nMaths: 72%\nTasks Done: {len([t for t in st.session_state.tasks if user['name'] in t['done_by']])}/{len(st.session_state.tasks)}"
-    st.download_button("DOWNLOAD REPORT 📄", report_text, file_name="Report.txt")
-
-# === PARENT - TRACK TASKS ===
-elif user["role"] == "Parent":
-    st.markdown(f"# Hello {user['name']} 👋")
-    st.markdown(f"### Parent of {user['child']}")
-    status = st.session_state.attendance.get("Thabo Mokoena", "Not marked yet")
-    c1, c2 = st.columns(2)
-    with c1: st.markdown(f"<div class='green-card'><h2>{status}</h2><p>Today</p></div>", unsafe_allow_html=True)
-    with c2: st.markdown("<div class='big-card'><h2>72% Average</h2><p>Maths</p></div>", unsafe_allow_html=True)
-    st.markdown("### 📝 Thabo's Tasks - Track Here")
-    for task in st.session_state.tasks:
-        done = "Thabo Mokoena" in task['done_by']
-        if done: st.success(f"✅ DONE: {task['title']}")
-        else: st.warning(f"⏳ NOT DONE YET: {task['title']} - Due {task['due']} - Please help Thabo!")
-    st.markdown("### 💰 Fees")
-    owed = st.session_state.fees.get("Thabo Mokoena", 0)
-    if owed == 0: st.success("✅ Fees PAID")
-    else: st.warning(f"⚠️ You owe R{owed}")
-
-# === TEACHER - GIVE TASK + TRACK WHO DID IT ===
-elif user["role"] == "Teacher":
-    st.markdown(f"# Hello {user['name']} 👋")
-    st.markdown(f"### Class: {user['class']}")
+    st.markdown("### 📊 Class Statistics - REAL")
+    col1,col2,col3,col4 = st.columns(4)
+    with col1: st.markdown(f"<div class='big-card'><h1>{df_marks['Average'].mean():.1f}%</h1><p>Class Average</p></div>", unsafe_allow_html=True)
+    with col2: st.markdown(f"<div class='green-card'><h1>{(df_marks['Average']>=50).sum()}/{len(df_marks)}</h1><p>Passing</p></div>", unsafe_allow_html=True)
+    with col3: st.markdown(f"<div class='red-card'><h1>{(df_marks['Average']<50).sum()}</h1><p>Failing - Need Help</p></div>", unsafe_allow_html=True)
+    with col4: st.markdown(f"<div class='orange-card'><h1>{df_marks['Maths'].mean():.1f}%</h1><p>Maths Average</p></div>", unsafe_allow_html=True)
     
-    st.markdown("### ➕ Give New Task to Grade 10A")
-    with st.form("new_task"):
-        subject = st.selectbox("Subject", ["Maths", "Siswati", "Science", "English", "Life Orientation"])
-        title = st.text_input("Task Title", placeholder="e.g. Maths Page 50 Exercise 1-20")
-        due = st.selectbox("Due Date", ["Today", "Tomorrow", "Friday", "Next Monday"])
-        submitted = st.form_submit_button("SEND TASK TO ALL LEARNERS 📤")
-        if submitted and title:
-            st.session_state.tasks.append({"title": title, "subject": subject, "due": due, "done_by": []})
-            st.success(f"Task sent to 32 learners in {user['class']}!")
-            st.balloons()
-    
-    st.markdown("### 📊 TRACK TASKS - Who Did It?")
-    for task in st.session_state.tasks:
-        done_count = len(task['done_by'])
-        st.markdown(f"**{task['subject']}** - {task['title']} | Due: {task['due']}")
-        st.progress(done_count / 5 if done_count>0 else 0)
-        st.write(f"✅ Done: {done_count}/5 learners in demo | Done by: {', '.join(task['done_by']) if task['done_by'] else 'Nobody yet'}")
-        if done_count < 5:
-            not_done = [n for n in ["Thabo Mokoena","Zanele Nkosi","Sibusiso Dlamini","Nokuthula Maseko","Bongani Shabangu"] if n not in task['done_by']]
-            st.write(f"⏳ Not Done: {', '.join(not_done)}")
-        st.divider()
-    
+    st.markdown("### 📈 Performance Graph - Maths")
+    st.bar_chart(df_marks.set_index("Learner")["Maths"])
+    st.markdown("### ⚠️ Learners Who Need Help")
+    st.dataframe(df_marks[df_marks["Average"]<50], use_container_width=True)
+
+    st.markdown("### ➕ Give Task")
+    with st.form("task"):
+        subj = st.selectbox("Subject", ["Maths","Siswati","Science","English","LO"])
+        title = st.text_input("Task")
+        due = st.selectbox("Due", ["Today","Tomorrow","Friday"])
+        if st.form_submit_button("SEND TASK 📤") and title:
+            st.session_state.tasks.append({"title":title,"subject":subj,"due":due,"done_by":[]})
+            st.success("Task Sent!")
     st.markdown("### ✅ Attendance")
-    learners = ["Thabo Mokoena", "Zanele Nkosi", "Sibusiso Dlamini", "Nokuthula Maseko", "Bongani Shabangu"]
-    for learner in learners:
-        present = st.checkbox(f"{learner} - Present", key=f"att_{learner}", value=True)
+    for learner in df_marks["Learner"]:
+        present = st.checkbox(f"{learner} Present", key=f"att_{learner}", value=True)
         st.session_state.attendance[learner] = "✅ PRESENT" if present else "❌ ABSENT"
-    if st.button("SAVE ATTENDANCE 💾"):
-        st.success("Saved! Parents see it now.")
+    if st.button("SAVE ATTENDANCE"):
+        st.success("Saved!")
 
-# === PRINCIPAL ===
-elif user["role"] == "Principal":
-    st.markdown(f"# 🏫 {user['school']} - Principal Dashboard")
-    total_owed = sum(st.session_state.fees.values())
-    c1, c2, c3, c4 = st.columns(4)
-    with c1: st.markdown("<div class='big-card'><h1>542</h1><p>Learners</p></div>", unsafe_allow_html=True)
-    with c2: st.markdown(f"<div class='green-card'><h1>R{total_owed}</h1><p>Fees Owed</p></div>", unsafe_allow_html=True)
-    with c3: st.markdown(f"<div class='orange-card'><h1>{len(st.session_state.tasks)}</h1><p>Tasks Given Today</p></div>", unsafe_allow_html=True)
-    with c4: st.markdown("<div class='red-card'><h1>18</h1><p>Tablets Not Used</p></div>", unsafe_allow_html=True)
-    st.markdown("### 📝 All Tasks in School")
+# === LEARNER - SEE MY REAL PERFORMANCE ===
+elif user["role"]=="Learner":
+    st.markdown(f"# Hello {user['name']} 👋")
+    my = df_marks[df_marks["Learner"]==user["name"]].iloc[0]
+    c1,c2,c3 = st.columns(3)
+    with c1: st.markdown(f"<div class='big-card'><h1>{my['Average']}%</h1><p>My Average - REAL</p></div>", unsafe_allow_html=True)
+    with c2: st.markdown(f"<div class='green-card'><h1>{my['Maths']}%</h1><p>Maths</p></div>", unsafe_allow_html=True)
+    with c3: st.markdown(f"<div class='orange-card'><h1>{my['Status']}</h1><p>Status</p></div>", unsafe_allow_html=True)
+    st.markdown("### 📈 My Performance - All Subjects")
+    chart_data = pd.DataFrame({"Subject": ["Maths","Siswati","Science","English","LO"], "Mark": [my["Maths"],my["Siswati"],my["Science"],my["English"],my["LO"]]})
+    st.bar_chart(chart_data.set_index("Subject"))
+    st.markdown("### 📝 My Tasks")
+    for i, task in enumerate(st.session_state.tasks):
+        done = user["name"] in task["done_by"]
+        st.write(f"{'✅' if done else '⏳'} {task['subject']} - {task['title']} - Due {task['due']}")
+        if not done and st.button(f"Mark DONE - {task['title']}", key=f"d{i}"):
+            task["done_by"].append(user["name"])
+            st.success("Done! Teacher sees it!")
+            st.rerun()
+    st.markdown("### 📄 Download My Real Report")
+    report = f"SchoolPro SA - REAL REPORT\nLearner: {user['name']}\nMaths: {my['Maths']}\nSiswati: {my['Siswati']}\nScience: {my['Science']}\nEnglish: {my['English']}\nAverage: {my['Average']} - {my['Status']}"
+    st.download_button("DOWNLOAD REPORT 📄", report, file_name="Real_Report.txt")
+
+# === PARENT - SEE CHILD REAL PERFORMANCE ===
+elif user["role"]=="Parent":
+    st.markdown(f"# Hello {user['name']} 👋 - Parent of {user['child']}")
+    my = df_marks[df_marks["Learner"]==user["child"]].iloc[0]
+    c1,c2 = st.columns(2)
+    with c1: st.markdown(f"<div class='big-card'><h1>{my['Average']}%</h1><p>{user['child']} Average</p></div>", unsafe_allow_html=True)
+    with c2: st.markdown(f"<div class='green-card'><h2>{my['Status']}</h2><p>Term Status</p></div>", unsafe_allow_html=True)
+    st.markdown("### 📈 Child Performance vs Class Average")
+    class_avg = df_marks[["Maths","Siswati","Science","English","LO"]].mean()
+    compare = pd.DataFrame({"My Child": [my["Maths"],my["Siswati"],my["Science"],my["English"],my["LO"]], "Class Avg": class_avg.values}, index=["Maths","Siswati","Science","English","LO"])
+    st.bar_chart(compare)
+    st.markdown("### 📊 Full Marks Table")
+    st.dataframe(df_marks, use_container_width=True)
+    st.markdown("### 📝 Tasks")
     for task in st.session_state.tasks:
-        st.write(f"{task['subject']} - {task['title']} - Done by {len(task['done_by'])} learners")
-    st.markdown("### 💰 Fees")
-    df_fees = pd.DataFrame(list(st.session_state.fees.items()), columns=["Learner", "Owed (R)"])
-    st.dataframe(df_fees, use_container_width=True)
-    st.markdown("### 📊 Attendance")
-    if st.session_state.attendance:
-        df = pd.DataFrame(list(st.session_state.attendance.items()), columns=["Learner", "Status"])
-        st.dataframe(df, use_container_width=True)
+        done = user["child"] in task["done_by"]
+        if done: st.success(f"✅ DONE: {task['title']}")
+        else: st.warning(f"⏳ NOT DONE: {task['title']} - Please help {user['child']}")
+    st.markdown(f"### 💰 Fees - Owe R{st.session_state.fees.get(user['child'],0)}")
+
+# === PRINCIPAL - REAL SCHOOL STATISTICS ===
+elif user["role"]=="Principal":
+    st.markdown(f"# 🏫 {user['school']} - REAL School Statistics")
+    c1,c2,c3,c4 = st.columns(4)
+    with c1: st.markdown(f"<div class='big-card'><h1>{df_marks['Average'].mean():.1f}%</h1><p>School Average</p></div>", unsafe_allow_html=True)
+    with c2: st.markdown(f"<div class='green-card'><h1>{(df_marks['Average']>=50).sum()}/{len(df_marks)}</h1><p>Pass Rate</p></div>", unsafe_allow_html=True)
+    with c3: st.markdown(f"<div class='red-card'><h1>{(df_marks['Average']<50).sum()}</h1><p>At Risk</p></div>", unsafe_allow_html=True)
+    with c4: st.markdown(f"<div class='orange-card'><h1>R{sum(st.session_state.fees.values())}</h1><p>Fees Owed</p></div>", unsafe_allow_html=True)
+    st.markdown("### 📈 Subject Averages - Whole School")
+    subj_avg = df_marks[["Maths","Siswati","Science","English","LO"]].mean()
+    st.bar_chart(subj_avg)
+    st.markdown("### 📊 Full Marks Record - All Learners")
+    st.dataframe(df_marks, use_container_width=True)
+    st.markdown("### 📉 Weakest Subject")
+    weakest = subj_avg.idxmin()
+    st.error(f"⚠️ Weakest Subject: {weakest} - {subj_avg.min():.1f}% - Needs intervention!")
+    st.markdown("### 📄 Download Full School Report for Circuit Manager")
+    csv = df_marks.to_csv(index=False)
+    st.download_button("DOWNLOAD SCHOOL REPORT CSV 📥", csv, file_name="School_Report.csv")
+    st.button("Send to Circuit Manager 📤")
