@@ -31,38 +31,54 @@ if secret("LICENCE_ACTIVE", "True").lower() != "true":
     st.error("🔒 SchoolPro SA licence inactive. Contact owner to reactivate."); st.stop()
 
 CAPS_SUBJECTS = ["Siswati HL","English HL","English FAL","Afrikaans FAL","IsiZulu HL","IsiZulu FAL","Sepedi HL","Sesotho HL","Setswana HL","Xitsonga HL","Tshivenda HL","IsiXhosa HL","Mathematics","Mathematical Literacy","Technical Mathematics","Life Orientation","Physical Sciences","Life Sciences","Agricultural Sciences","Accounting","Business Studies","Economics","Geography","History","Tourism","Consumer Studies","CAT","Information Technology","Engineering Graphics and Design","Visual Arts","Dramatic Arts","Music","Religion Studies","Technical Sciences","Civil Technology","Electrical Technology","Mechanical Technology","Natural Sciences","Social Sciences","Technology","Creative Arts","EMS","Life Skills"]
+JUNIOR_ONLY = ["Natural Sciences","Social Sciences","Technology","Creative Arts","EMS","Life Skills"]
+FET_ONLY = ["Mathematical Literacy","Technical Mathematics","Physical Sciences","Life Sciences","Agricultural Sciences","Accounting","Business Studies","Economics","Geography","History","Tourism","Consumer Studies","CAT","Information Technology","Engineering Graphics and Design","Visual Arts","Dramatic Arts","Music","Religion Studies","Technical Sciences","Civil Technology","Electrical Technology","Mechanical Technology"]
+
+def grade_number(klass):
+    digits="".join(ch for ch in str(klass) if ch.isdigit())
+    return int(digits) if digits else 0
+
+def subjects_for_class(klass, all_subjects):
+    g=grade_number(klass)
+    if g>=10: return [s for s in all_subjects if s not in JUNIOR_ONLY]
+    if 7<=g<=9: return [s for s in all_subjects if s not in FET_ONLY]
+    if 1<=g<=6: return [s for s in all_subjects if s not in FET_ONLY and s not in ["Social Sciences","EMS"]]
+    return all_subjects
+
+def valid_allocation(alloc):
+    if " | " not in str(alloc): return False
+    klass,subject=str(alloc).split(" | ",1)
+    return subject in subjects_for_class(klass,CAPS_SUBJECTS) or subject not in CAPS_SUBJECTS
 
 def caps_level(p):
-    try: p = float(p)
-    except Exception: p = 0
-    if math.isnan(p): p = 0
+    try: p=float(p)
+    except Exception: p=0
+    if math.isnan(p): p=0
     return 7 if p>=80 else 6 if p>=70 else 5 if p>=60 else 4 if p>=50 else 3 if p>=40 else 2 if p>=30 else 1
 
 def clean_json(x):
-    if isinstance(x, dict): return {str(k): clean_json(v) for k, v in x.items()}
-    if isinstance(x, (list, tuple)): return [clean_json(v) for v in x]
+    if isinstance(x,dict): return {str(k):clean_json(v) for k,v in x.items()}
+    if isinstance(x,(list,tuple)): return [clean_json(v) for v in x]
     if x is pd.NA: return ""
     try:
         if pd.isna(x): return ""
     except Exception: pass
-    if isinstance(x, float) and (math.isnan(x) or math.isinf(x)): return ""
-    if hasattr(x, "item"):
+    if isinstance(x,float) and (math.isnan(x) or math.isinf(x)): return ""
+    if hasattr(x,"item"):
         try: return clean_json(x.item())
         except Exception: pass
     return x
 
-def df_records(df):
-    return clean_json(df.where(pd.notnull(df), "").to_dict("records"))
-
-def hash_pw(pw): return hashlib.pbkdf2_hmac("sha256", pw.encode(), b"SchoolProSA-v1", 100000).hex()
-def check_pw(pw, hashed): return hmac.compare_digest(hash_pw(pw), hashed)
+def df_records(df): return clean_json(df.where(pd.notnull(df),"").to_dict("records"))
+def hash_pw(pw): return hashlib.pbkdf2_hmac("sha256",pw.encode(),b"SchoolProSA-v1",100000).hex()
+def check_pw(pw,hashed): return hmac.compare_digest(hash_pw(pw),hashed)
 
 try:
     from supabase import create_client
-    _url, _key = secret("SUPABASE_URL"), secret("SUPABASE_SERVICE_KEY")
-    supabase = create_client(_url, _key) if _url and _key else None
+    _url,_key=secret("SUPABASE_URL"),secret("SUPABASE_SERVICE_KEY")
+    supabase=create_client(_url,_key) if _url and _key else None
 except Exception:
-    supabase = None
+    supabase=None
 
 def encode_files(items):
     out=[]
@@ -88,10 +104,8 @@ def save_state():
         data=clean_json({"users_db":st.session_state.users_db,"announcement":st.session_state.announcement,
         "attendance":st.session_state.attendance,"tasks":encode_files(st.session_state.tasks),
         "tools":encode_files(st.session_state.tools),"subjects":st.session_state.subjects,
-        "marks_long":df_records(st.session_state.marks_long),
-        "fees_detail":df_records(st.session_state.fees_detail),
-        "atp":df_records(st.session_state.atp),
-        "circuit_schools":df_records(st.session_state.circuit_schools)})
+        "marks_long":df_records(st.session_state.marks_long),"fees_detail":df_records(st.session_state.fees_detail),
+        "atp":df_records(st.session_state.atp),"circuit_schools":df_records(st.session_state.circuit_schools)})
         supabase.table("schoolpro_state").upsert({"id":"main","data":data}).execute()
         st.session_state.db_error=""
     except Exception as e: st.session_state.db_error=str(e)[:200]
@@ -105,7 +119,7 @@ def load_state():
         d=res.data[0]["data"]
         if d.get("users_db"): st.session_state.users_db=d["users_db"]
         if d.get("announcement"): st.session_state.announcement=d["announcement"]
-        if isinstance(d.get("attendance"), list): st.session_state.attendance=d["attendance"]
+        if isinstance(d.get("attendance"),list): st.session_state.attendance=d["attendance"]
         if d.get("tasks") is not None: st.session_state.tasks=decode_files(d["tasks"])
         if d.get("tools") is not None: st.session_state.tools=decode_files(d["tools"])
         if d.get("subjects"): st.session_state.subjects=d["subjects"]
@@ -122,9 +136,9 @@ st.markdown("""<style>
 div.stButton>button{min-height:58px;font-size:19px!important;border-radius:15px;width:100%}
 [data-testid="stSidebar"]{background:linear-gradient(180deg,#1e88e5,#1565c0)}
 [data-testid="stSidebar"] *{color:white!important}
-</style>""", unsafe_allow_html=True)
+</style>""",unsafe_allow_html=True)
 
-def make_pdf(title, subtitle, headers, rows, footer):
+def make_pdf(title,subtitle,headers,rows,footer):
     rows=[[clean_json(x) for x in r] for r in rows]
     if not HAS_PDF:
         return (f"SchoolPro SA\n{title}\n{subtitle}\n"+"\n".join(" | ".join(map(str,r)) for r in rows)+f"\n{footer}").encode()
@@ -140,7 +154,7 @@ def make_pdf(title, subtitle, headers, rows, footer):
             Paragraph("Teacher Signature: __________________ &nbsp;&nbsp; Principal Signature: __________________ &nbsp;&nbsp; Date: __________",s["Normal"])]
     doc.build(story); buf.seek(0); return buf.getvalue()
 
-def make_user(pw, role, name, grade="", child="", klass="", school=SCHOOL, allocations=None):
+def make_user(pw,role,name,grade="",child="",klass="",school=SCHOOL,allocations=None):
     return {"pass_hash":hash_pw(pw),"role":role,"name":name,"grade":grade,"child":child,"class":klass,"school":school,"allocations":allocations or []}
 
 if "users_db" not in st.session_state:
@@ -154,15 +168,14 @@ if "users_db" not in st.session_state:
         "advisor1":make_user("1234","Subject Advisor","Mrs Mabuza",school="eManzana Circuit")}
 for k,v in [("user",None),("login_time",0),("failed",0),("locked_until",0),("db_error",""),
             ("announcement","Welcome to SchoolPro SA - Learn, Grow, Shine!"),("attendance",[]),("tools",[]),
-            ("subjects",CAPS_SUBJECTS.copy())]:
+            ("subjects",CAPS_SUBJECTS.copy()),("pending_alloc",[])]:
     if k not in st.session_state: st.session_state[k]=v
 if "tasks" not in st.session_state:
     st.session_state.tasks=[{"title":"Maths - Page 45 Ex 1-10","subject":"Mathematics","due":"Tomorrow","done_by":[],"pdf_name":None,"pdf_data":None}]
 if "marks_long" not in st.session_state:
     st.session_state.marks_long=pd.DataFrame([
         {"Learner":"Thabo Mokoena","Class":"Grade 10A","Subject":"Mathematics","Assessment":"Test 1","Mark":36,"Total":50},
-        {"Learner":"Zanele Nkosi","Class":"Grade 10A","Subject":"Mathematics","Assessment":"Test 1","Mark":44,"Total":50},
-        {"Learner":"Sibusiso Dlamini","Class":"Grade 10A","Subject":"Mathematics","Assessment":"Test 1","Mark":22,"Total":50}])
+        {"Learner":"Zanele Nkosi","Class":"Grade 10A","Subject":"Mathematics","Assessment":"Test 1","Mark":44,"Total":50}])
 if "fees_detail" not in st.session_state:
     st.session_state.fees_detail=pd.DataFrame([
         {"Learner":"Thabo Mokoena","School":SCHOOL,"Fee Type":"School Fees Term 3","Amount Due":500,"Amount Paid":0},
@@ -176,7 +189,7 @@ if "circuit_schools" not in st.session_state:
         {"School":"Lomshiyo High","Learners":480,"Maths Avg":41.3,"Overall Avg":48.9,"Pass Rate":52,"Attendance":85,"Tablets Used":8}])
 
 load_state()
-if isinstance(st.session_state.attendance, dict): st.session_state.attendance=[]
+if isinstance(st.session_state.attendance,dict): st.session_state.attendance=[]
 for key in ["marks_long","fees_detail","atp","circuit_schools"]:
     st.session_state[key]=st.session_state[key].fillna("")
 SUBJECTS=st.session_state.subjects
@@ -220,7 +233,7 @@ def show_atp(df,title="📅 ATP Curriculum Coverage"):
         st.error("🚨 Behind on ATP - Intervention Needed")
         st.dataframe(behind[["Teacher","Subject","Grade","Week","Topic Planned","Percent Complete","Challenge","Support Needed"]].fillna(""),use_container_width=True,hide_index=True)
 
-def register_pdf(school, klass, reg_date, reg_time, teacher, reg):
+def register_pdf(school,klass,reg_date,reg_time,teacher,reg):
     p=int((reg["Status"]=="PRESENT").sum()); ab=int((reg["Status"]=="ABSENT").sum()); la=int((reg["Status"]=="LATE").sum())
     rows=[[r["Learner"],r["Status"],r["Time In"],r["Reason"]] for _,r in reg.iterrows()]
     return make_pdf(f"Attendance Register - {klass}",
@@ -255,7 +268,8 @@ if not st.session_state.user:
 
 user=st.session_state.user; role=user["role"]
 st.sidebar.markdown(f"👤 **{html.escape(user['name'])}**"); st.sidebar.write(role); st.sidebar.write(user.get("school",""))
-if user.get("allocations"): st.sidebar.write("📚 "+", ".join(user["allocations"]))
+valid_alloc=[x for x in (user.get("allocations") or []) if valid_allocation(x)]
+if valid_alloc: st.sidebar.write("📚 "+", ".join(valid_alloc))
 if supabase and not st.session_state.db_error: st.sidebar.success("🟢 DATABASE CONNECTED")
 elif st.session_state.db_error: st.sidebar.error("DB Error: "+st.session_state.db_error)
 else: st.sidebar.warning("🟡 DEMO MODE")
@@ -278,7 +292,22 @@ if role=="Super Admin":
     if y.button("ADD SUBJECT") and new_sub.strip() and new_sub.strip() not in SUBJECTS:
         st.session_state.subjects.append(new_sub.strip()); save_state(); st.rerun()
     st.write(", ".join(SUBJECTS))
+
     st.markdown("### ➕ Add Participant")
+    st.markdown("#### 📚 Teacher Allocation Builder - class by class")
+    st.caption("Type class first. Subjects change automatically: Grade 10-12 will not show Natural Sciences/Technology. Grade 7-9 will not show EGD.")
+    a,b,c=st.columns([1,2,1])
+    alloc_class=a.text_input("Allocation Class",placeholder="Grade 10A",key="alloc_class")
+    alloc_subs=b.multiselect("Subjects for this class only",
+        subjects_for_class(alloc_class,SUBJECTS) if alloc_class.strip() else [],key="alloc_subs")
+    if c.button("➕ ADD ALLOCATION") and alloc_class.strip() and alloc_subs:
+        for s in alloc_subs:
+            item=f"{alloc_class.strip()} | {s}"
+            if item not in st.session_state.pending_alloc: st.session_state.pending_alloc.append(item)
+        st.rerun()
+    if st.session_state.pending_alloc:
+        st.success("Allocations to save for new teacher: "+", ".join(st.session_state.pending_alloc))
+        if st.button("🗑️ CLEAR ALLOCATIONS"): st.session_state.pending_alloc=[]; st.rerun()
     with st.form("add_user",clear_on_submit=True):
         a,b=st.columns(2)
         with a:
@@ -287,18 +316,53 @@ if role=="Super Admin":
             nn=st.text_input("Full Name").strip()
         with b:
             ng=st.text_input("Grade/Class (Learner) e.g. Grade 10A"); nc=st.text_input("Child Name (Parent)")
-            ncl=st.text_input("Classes (Teacher) e.g. Grade 10A, Grade 11B")
-            nsub=st.multiselect("Subjects (Teacher, unlimited)",SUBJECTS)
             ns=st.text_input("School",value=SCHOOL)
+            st.info("Teacher? Build allocation above before submitting.")
         if st.form_submit_button("ADD PARTICIPANT ✅"):
             if not nu or not nn or len(npw)<4: st.error("Username, name and PIN of 4+ characters required.")
             elif nu in users: st.error("Username already exists.")
-            elif nr=="Teacher" and (not ncl.strip() or not nsub): st.error("Allocate teacher: enter class(es) and select subject(s).")
+            elif nr=="Teacher" and not st.session_state.pending_alloc: st.error("Use Allocation Builder above first: add class + subjects.")
             else:
-                alloc=[f"{c.strip()} | {s}" for c in ncl.split(",") if c.strip() for s in nsub] if nr=="Teacher" else []
-                users[nu]=make_user(npw,nr,nn,ng,nc,ncl,ns,alloc); save_state(); st.success(f"Added {nn} ({nu}). Give PIN privately.")
+                alloc=st.session_state.pending_alloc.copy() if nr=="Teacher" else []
+                klass=", ".join(sorted({x.split(" | ")[0] for x in alloc}))
+                users[nu]=make_user(npw,nr,nn,ng,nc,klass,ns,alloc)
+                st.session_state.pending_alloc=[]; save_state(); st.success(f"Added {nn} ({nu}). Give PIN privately.")
+
     st.markdown("### 👥 All Users - passwords hidden")
-    st.dataframe(pd.DataFrame([{"Username":k,"Name":v["name"],"Role":v["role"],"School":v["school"],"Allocation":", ".join(v.get("allocations",[]))} for k,v in users.items()]),use_container_width=True,hide_index=True)
+    st.dataframe(pd.DataFrame([{"Username":k,"Name":v["name"],"Role":v["role"],"School":v["school"],
+        "Allocation":", ".join(v.get("allocations",[]))} for k,v in users.items()]),use_container_width=True,hide_index=True)
+
+    st.markdown("### ✏️ Edit Teacher Allocation")
+    teachers={k:v for k,v in users.items() if v["role"]=="Teacher"}
+    if not teachers: st.info("No teachers registered yet.")
+    else:
+        sel_teacher=st.selectbox("Select Teacher to Edit",list(teachers.keys()),
+            format_func=lambda k:f"{teachers[k]['name']} ({k})")
+        current_alloc=teachers[sel_teacher].get("allocations",[]) or []
+        invalid=[x for x in current_alloc if not valid_allocation(x)]
+        if invalid: st.error("⚠️ Wrong allocations, already unticked: "+", ".join(invalid))
+        keep_alloc=st.multiselect("Current Allocations - keep only correct ones",current_alloc,
+            default=[x for x in current_alloc if valid_allocation(x)],key=f"keep_alloc_{sel_teacher}")
+        a,b=st.columns([1,2])
+        edit_class=a.text_input("Add Class",placeholder="Grade 10A",key=f"edit_class_{sel_teacher}")
+        edit_subs=b.multiselect("Add Subjects for this class only",
+            subjects_for_class(edit_class,SUBJECTS) if edit_class.strip() else [],key=f"edit_subs_{sel_teacher}")
+        if edit_class.strip(): st.caption(f"Showing correct CAPS subjects for {edit_class.strip()} only.")
+        new_alloc=[f"{edit_class.strip()} | {s}" for s in edit_subs] if edit_class.strip() else []
+        final_alloc=sorted(set(keep_alloc+new_alloc))
+        st.info("Final allocation: "+(", ".join(final_alloc) if final_alloc else "None"))
+        a,b=st.columns(2)
+        if a.button("💾 SAVE ALLOCATION",key=f"save_alloc_{sel_teacher}"):
+            if not final_alloc: st.error("Teacher must have at least one class + subject.")
+            else:
+                users[sel_teacher]["allocations"]=final_alloc
+                users[sel_teacher]["class"]=", ".join(sorted({x.split(" | ")[0] for x in final_alloc}))
+                save_state(); st.success(f"Allocation updated for {teachers[sel_teacher]['name']}"); st.rerun()
+        if b.button("🧹 REMOVE WRONG ALLOCATIONS ONLY",key=f"clean_alloc_{sel_teacher}"):
+            users[sel_teacher]["allocations"]=[x for x in current_alloc if valid_allocation(x)]
+            save_state(); st.success("Wrong allocations removed."); st.rerun()
+        st.caption("Teacher must log out and log in again to see new allocation.")
+
     a,b=st.columns(2)
     with a:
         du=st.selectbox("Delete User",[""]+[k for k in users if k!="admin"])
@@ -310,7 +374,7 @@ if role=="Super Admin":
     st.markdown("### 💰 All Fees - Owner Only"); st.dataframe(fees_df,use_container_width=True,hide_index=True)
 
 elif role=="Teacher":
-    my_school=user.get("school",SCHOOL); alloc=user.get("allocations") or []
+    my_school=user.get("school",SCHOOL); alloc=valid_alloc
     my_classes=sorted({x.split(" | ")[0] for x in alloc}) or [user.get("class") or "Grade 10A"]
     my_subjects=sorted({x.split(" | ")[1] for x in alloc if " | " in x}) or SUBJECTS
     st.info("📚 My allocation: "+(", ".join(alloc) if alloc else "Not allocated yet, ask Admin"))
