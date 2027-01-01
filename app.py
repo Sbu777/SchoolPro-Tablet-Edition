@@ -82,6 +82,13 @@ def encode_files(items):
         x=dict(t)
         for k in ("pdf_data","file_data"):
             if k in x: x[k]=base64.b64encode(x[k]).decode() if x.get(k) else None
+        if isinstance(x.get("submissions"),dict):
+            subs={}
+            for learner,sub in x["submissions"].items():
+                s=dict(sub)
+                if "file_data" in s: s["file_data"]=base64.b64encode(s["file_data"]).decode() if s.get("file_data") else None
+                subs[learner]=s
+            x["submissions"]=subs
         out.append(x)
     return out
 def decode_files(items):
@@ -90,6 +97,13 @@ def decode_files(items):
         x=dict(t)
         for k in ("pdf_data","file_data"):
             if k in x: x[k]=base64.b64decode(x[k]) if x.get(k) else None
+        if isinstance(x.get("submissions"),dict):
+            subs={}
+            for learner,sub in x["submissions"].items():
+                s=dict(sub)
+                if "file_data" in s: s["file_data"]=base64.b64decode(s["file_data"]) if s.get("file_data") else None
+                subs[learner]=s
+            x["submissions"]=subs
         out.append(x)
     return out
 MARKS_COLS=["Learner","School","Class","Subject","Assessment","Mark","Total","Year","Term"]
@@ -234,6 +248,12 @@ if len(st.session_state.atp):
 st.session_state.attendance=[r for r in st.session_state.attendance if _year_ok(r.get("Year",YEAR)) and r.get("Term",TERM)==TERM]
 st.session_state.tasks=[t for t in st.session_state.tasks if _year_ok(t.get("year",YEAR)) and t.get("term",TERM)==TERM]
 st.session_state.tools=[t for t in st.session_state.tools if _year_ok(t.get("year",YEAR)) and t.get("term",TERM)==TERM]
+def schools_for_circuit(circuit):
+    if circuit in CIRCUITS and CIRCUITS[circuit]: return CIRCUITS[circuit]
+    for k,v in CIRCUITS.items():
+        if k.strip().lower()==str(circuit).strip().lower() and v: return v
+    return sorted({v.get("school") for v in st.session_state.users_db.values()
+        if str(v.get("circuit","")).strip().lower()==str(circuit).strip().lower() and v.get("school")})
 def learners_for(klass,school,subject=None):
     out=[]
     for v in st.session_state.users_db.values():
@@ -582,11 +602,20 @@ elif role=="Teacher":
         elif task_pdf and task_pdf.size>5*1024*1024: st.error("PDF too big")
         else:
             st.session_state.tasks.append({"year":YEAR,"term":TERM,"title":task_title.strip(),"subject":task_subject,"class":task_class,
-            "teacher":user["name"],"due":task_due,"done_by":[],"school":my_school,
+            "teacher":user["name"],"due":task_due,"done_by":[],"submissions":{},"school":my_school,
             "pdf_name":task_pdf.name if task_pdf else None,"pdf_data":task_pdf.read() if task_pdf else None})
             save_state(); st.rerun()
-    for t in [x for x in st.session_state.tasks if x.get("teacher")==user["name"]]:
-        st.write(f"📝 {t.get('class','')} | {t['subject']} | {t['title']} | Due {t['due']} | Done {len(t.get('done_by',[]))}")
+    st.markdown("### 📥 Task Submissions")
+    for ti,t in enumerate([x for x in st.session_state.tasks if x.get("teacher")==user["name"]]):
+        subs=t.get("submissions",{}) or {}
+        st.write(f"📝 {t.get('class','')} | {t['subject']} | {t['title']} | Due {t['due']} | Submitted {len(subs)}: {', '.join(subs.keys())}")
+        for learner,sub in subs.items():
+            st.markdown(f"**👩‍🎓 {html.escape(learner)}** - {sub.get('time','')} - {'✅ Checked' if sub.get('checked') else '⏳ Not checked'}")
+            if sub.get("answer"): st.write("Answer: "+str(sub["answer"]))
+            if sub.get("file_data"): st.download_button(f"⬇️ {sub.get('file_name','submission')}",sub["file_data"],sub.get("file_name","submission"),key=f"sub_dl_{ti}_{learner}")
+            fb=st.text_input(f"Feedback for {learner}",value=str(sub.get("feedback","")),key=f"fb_{ti}_{learner}")
+            if st.button(f"💾 Save Feedback - {learner}",key=f"fb_btn_{ti}_{learner}"):
+                sub["feedback"]=fb.strip(); sub["checked"]=True; save_state(); st.rerun()
 
 elif role in ("Learner","Parent"):
     child=user["name"] if role=="Learner" else user.get("child",""); my_school=user.get("school",SCHOOL)
@@ -613,11 +642,25 @@ elif role in ("Learner","Parent"):
               and class_match(t.get("class",""),child_rec.get("grade","")) and fix_subject(t["subject"]) in child_subs]
     if not my_tasks: st.info("No tasks this term.")
     for i,task in enumerate(my_tasks):
-        done=child in task.get("done_by",[])
-        st.write(f"{'✅ DONE' if done else '⏳ NOT DONE'} - {task.get('class','')} - {task['subject']} - {task['title']} - Due {task['due']} - {task.get('teacher','')}")
+        subs=task.setdefault("submissions",{}); my_sub=subs.get(child)
+        st.markdown(f"#### {'✅ SUBMITTED' if my_sub else '⏳ NOT DONE'} - {task.get('class','')} - {task['subject']} - {task['title']} - Due {task['due']} - {task.get('teacher','')}")
         if task.get("pdf_data"): st.download_button("📄 PDF",task["pdf_data"],task["pdf_name"],"application/pdf",key=f"pdf_{role}_{i}")
-        if role=="Learner" and not done and st.button(f"Mark DONE - {task['title']}",key=f"done_{i}"):
-            task.setdefault("done_by",[]).append(child); save_state(); st.rerun()
+        if my_sub:
+            st.success(f"Submitted {my_sub.get('time','')}")
+            if my_sub.get("answer"): st.write("My answer: "+str(my_sub["answer"]))
+            if my_sub.get("feedback"): st.info("Teacher feedback: "+str(my_sub["feedback"]))
+        if role=="Learner":
+            ans=st.text_area("✍️ Type your answer / comment",value=str(my_sub.get("answer","")) if my_sub else "",key=f"ans_{i}")
+            up=st.file_uploader("📸 Upload photo of work / PDF (max 5MB)",type=["jpg","jpeg","png","pdf"],key=f"up_{i}")
+            if st.button(f"📤 {'RESUBMIT' if my_sub else 'SUBMIT'} TASK - {task['title']}",key=f"submit_{i}"):
+                if not ans.strip() and not up: st.error("Type answer or upload photo/PDF first.")
+                elif up and up.size>5*1024*1024: st.error("File too big, max 5MB.")
+                else:
+                    subs[child]={"answer":ans.strip(),"file_name":up.name if up else (my_sub.get("file_name") if my_sub else None),
+                        "file_data":up.read() if up else (my_sub.get("file_data") if my_sub else None),
+                        "time":sa_now().strftime("%Y-%m-%d %H:%M"),"feedback":my_sub.get("feedback","") if my_sub else "","checked":False}
+                    if child not in task.setdefault("done_by",[]): task["done_by"].append(child)
+                    save_state(); st.rerun()
     my_fees=fees_df[(fees_df["Learner"]==child)&(fees_df["School"]==my_school)] if len(fees_df) else fees_df
     st.markdown(f"### 💰 Fees - {YEAR} {TERM}")
     if len(my_fees): st.dataframe(my_fees,use_container_width=True,hide_index=True); st.info(f"Balance: R{pd.to_numeric(my_fees['Balance'],errors='coerce').fillna(0).sum():,.0f}")
@@ -658,8 +701,9 @@ elif role=="Principal":
     st.download_button("⬇️ OFFICIAL PDF",pdf,f"Official_{YEAR}_{TERM}_Report.pdf","application/pdf")
 
 elif role=="Circuit Manager":
-    my_circuit=user.get("circuit",""); my_schools=CIRCUITS.get(my_circuit,[])
+    my_circuit=user.get("circuit",""); my_schools=schools_for_circuit(my_circuit)
     st.info(f"🗺️ {my_circuit} | {YEAR} {TERM} | Schools: {', '.join(my_schools)} | 🔒 Fees private")
+    if not my_schools: st.error(f"No schools found for '{my_circuit}'. Available circuits: {list(CIRCUITS.keys())}")
     people=people_df(my_schools)
     circuit_marks=df_long[df_long["School"].isin(my_schools)] if not df_long.empty else df_long
     def count_role(r): return int((people["Role"]==r).sum()) if len(people) else 0
@@ -690,9 +734,10 @@ elif role=="Circuit Manager":
     show_atp(st.session_state.atp[st.session_state.atp["School"].isin(my_schools)],f"📅 ATP - {my_circuit}")
 
 elif role=="Subject Advisor":
-    my_circuit=user.get("circuit",""); my_schools=CIRCUITS.get(my_circuit,[])
+    my_circuit=user.get("circuit",""); my_schools=schools_for_circuit(my_circuit)
     my_subs=[fix_subject(s) for s in (user.get("advisor_subjects") or SUBJECTS)]
     st.info(f"🗺️ {my_circuit} | {YEAR} {TERM} | {user.get('phase','')} | Schools: {', '.join(my_schools)}")
+    if not my_schools: st.error(f"No schools found for '{my_circuit}'. Available circuits: {list(CIRCUITS.keys())}")
     subj=st.selectbox("Subject",my_subs)
     learners_df=people_df(my_schools,["Learner"],subj); teachers_df=people_df(my_schools,["Teacher"],subj)
     sub_marks=df_long[(df_long["Subject"]==subj)&(df_long["School"].isin(my_schools))] if not df_long.empty else pd.DataFrame()
