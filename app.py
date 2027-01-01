@@ -249,11 +249,12 @@ st.session_state.attendance=[r for r in st.session_state.attendance if _year_ok(
 st.session_state.tasks=[t for t in st.session_state.tasks if _year_ok(t.get("year",YEAR)) and t.get("term",TERM)==TERM]
 st.session_state.tools=[t for t in st.session_state.tools if _year_ok(t.get("year",YEAR)) and t.get("term",TERM)==TERM]
 def schools_for_circuit(circuit):
-    if circuit in CIRCUITS and CIRCUITS[circuit]: return CIRCUITS[circuit]
+    if circuit in CIRCUITS and CIRCUITS[circuit]: return [s for s in CIRCUITS[circuit] if s!="All Schools"]
     for k,v in CIRCUITS.items():
-        if k.strip().lower()==str(circuit).strip().lower() and v: return v
+        if k.strip().lower()==str(circuit).strip().lower() and v: return [s for s in v if s!="All Schools"]
     return sorted({v.get("school") for v in st.session_state.users_db.values()
-        if str(v.get("circuit","")).strip().lower()==str(circuit).strip().lower() and v.get("school")})
+        if str(v.get("circuit","")).strip().lower()==str(circuit).strip().lower()
+        and v.get("school") and v.get("school")!="All Schools"})
 def learners_for(klass,school,subject=None):
     out=[]
     for v in st.session_state.users_db.values():
@@ -274,6 +275,7 @@ def teachers_for_learner(learner):
 def people_df(schools,role_filter=None,subject=None):
     rows=[]
     for uname,v in st.session_state.users_db.items():
+        if v["role"]=="Super Admin": continue
         if schools is not None and v.get("school") not in schools: continue
         if role_filter and v["role"] not in role_filter: continue
         if subject and v["role"]=="Learner" and subject not in [fix_subject(s) for s in v.get("learner_subjects",[])]: continue
@@ -702,59 +704,119 @@ elif role=="Principal":
 
 elif role=="Circuit Manager":
     my_circuit=user.get("circuit",""); my_schools=schools_for_circuit(my_circuit)
-    st.info(f"🗺️ {my_circuit} | {YEAR} {TERM} | Schools: {', '.join(my_schools)} | 🔒 Fees private")
+    st.info(f"🗺️ {my_circuit} | {YEAR} {TERM} | 🔒 Summary only - no learner names, no fees")
     if not my_schools: st.error(f"No schools found for '{my_circuit}'. Available circuits: {list(CIRCUITS.keys())}")
     people=people_df(my_schools)
+    if len(people): people=people[~people["Role"].isin(["Circuit Manager","Subject Advisor"])]
     circuit_marks=df_long[df_long["School"].isin(my_schools)] if not df_long.empty else df_long
+    att=pd.DataFrame(st.session_state.attendance).fillna("") if st.session_state.attendance else pd.DataFrame()
+    if len(att): att=att[att["School"].isin(my_schools)]
+    atp_c=st.session_state.atp[st.session_state.atp["School"].isin(my_schools)] if len(st.session_state.atp) else st.session_state.atp
     def count_role(r): return int((people["Role"]==r).sum()) if len(people) else 0
     a,b,c,d=st.columns(4); a.metric("Schools",len(my_schools)); b.metric("Learners",count_role("Learner"))
     c.metric("Teachers",count_role("Teacher")); d.metric("Principals",count_role("Principal"))
-    a,b,c=st.columns(3); a.metric(f"Marks Average {TERM}",f"{circuit_marks['Percent'].mean():.1f}%" if len(circuit_marks) else "0%")
-    b.metric("Attendance Records",sum(1 for r in st.session_state.attendance if r.get("School") in my_schools))
-    c.metric("Advisors",sum(1 for v in st.session_state.users_db.values() if v["role"]=="Subject Advisor" and v.get("circuit")==my_circuit))
-    summary_rows=[]
+    a,b,c=st.columns(3)
+    a.metric(f"Circuit Average {TERM}",f"{circuit_marks['Percent'].mean():.1f}%" if len(circuit_marks) else "No marks")
+    b.metric("Pass Rate",f"{(circuit_marks['Percent']>=50).mean()*100:.0f}%" if len(circuit_marks) else "-")
+    c.metric("ATP Behind Topics",int((atp_c["Status"]=="BEHIND").sum()) if len(atp_c) else 0)
+    st.markdown("### 🏫 School Summary")
+    rows=[]
     for school in my_schools:
         sp=people[people["School"]==school] if len(people) else pd.DataFrame()
         sm=circuit_marks[circuit_marks["School"]==school] if len(circuit_marks) else pd.DataFrame()
-        summary_rows.append({"School":school,"Learners":int((sp["Role"]=="Learner").sum()) if len(sp) else 0,
+        sa=att[att["School"]==school] if len(att) else pd.DataFrame()
+        stp=atp_c[atp_c["School"]==school] if len(atp_c) else pd.DataFrame()
+        rows.append({"School":school,
+            "Learners":int((sp["Role"]=="Learner").sum()) if len(sp) else 0,
             "Teachers":int((sp["Role"]=="Teacher").sum()) if len(sp) else 0,
-            "Principal":", ".join(sp[sp["Role"]=="Principal"]["Name"]) if len(sp) else "",
-            "Marks Average %":round(sm["Percent"].mean(),1) if len(sm) else 0})
-    st.dataframe(pd.DataFrame(summary_rows),use_container_width=True,hide_index=True)
-    a,b,c=st.columns(3); f_school=a.selectbox("School",["All Schools"]+my_schools,key="cm_school")
-    f_role=b.selectbox("Role",["All Roles","Learner","Teacher","Principal","Parent"],key="cm_role")
-    f_subject=c.selectbox("Subject",["All Subjects"]+SUBJECTS,key="cm_subject")
-    view=people_df(my_schools,None if f_role=="All Roles" else [f_role],None if f_subject=="All Subjects" else f_subject)
-    if f_school!="All Schools" and len(view): view=view[view["School"]==f_school]
-    st.markdown(f"### 👥 People ({len(view)})"); st.dataframe(view,use_container_width=True,hide_index=True)
-    st.markdown(f"### 📋 Marks - {YEAR} {TERM}"); st.dataframe(circuit_marks,use_container_width=True,hide_index=True)
-    if st.session_state.attendance:
-        adf=pd.DataFrame(st.session_state.attendance).fillna(""); adf=adf[adf["School"].isin(my_schools)]
-        st.dataframe(adf.sort_values("Date",ascending=False),use_container_width=True,hide_index=True)
-    show_atp(st.session_state.atp[st.session_state.atp["School"].isin(my_schools)],f"📅 ATP - {my_circuit}")
+            "Principal":", ".join(sp[sp["Role"]=="Principal"]["Name"]) if len(sp) else "Not registered",
+            "Marks Average %":round(sm["Percent"].mean(),1) if len(sm) else 0,
+            "Pass Rate %":round((sm["Percent"]>=50).mean()*100) if len(sm) else 0,
+            "Attendance %":round(sa["Status"].isin(["PRESENT","LATE"]).mean()*100) if len(sa) else 0,
+            "ATP Average %":round(pd.to_numeric(stp["Percent Complete"],errors="coerce").fillna(0).mean()) if len(stp) else 0,
+            "ATP Behind":int((stp["Status"]=="BEHIND").sum()) if len(stp) else 0})
+    summary=pd.DataFrame(rows)
+    st.dataframe(summary,use_container_width=True,hide_index=True)
+    if len(summary): st.bar_chart(summary.set_index("School")[["Marks Average %","Pass Rate %","Attendance %","ATP Average %"]])
+    st.markdown("### 📚 Subject Summary - Circuit")
+    if len(circuit_marks):
+        subj_summary=circuit_marks.groupby("Subject").agg(Marks_Captured=("Percent","size"),Average=("Percent","mean")).reset_index()
+        subj_summary["Pass Rate %"]=circuit_marks.groupby("Subject")["Percent"].apply(lambda x:round((x>=50).mean()*100)).values
+        subj_summary["Average"]=subj_summary["Average"].round(1)
+        st.dataframe(subj_summary.sort_values("Average"),use_container_width=True,hide_index=True)
+    else: st.info("No marks captured this term.")
+    st.markdown("### 🔍 Drill Down - One School Summary")
+    sel_school=st.selectbox("Select School",[""]+my_schools,key="cm_drill_school")
+    if sel_school:
+        sm=circuit_marks[circuit_marks["School"]==sel_school] if len(circuit_marks) else pd.DataFrame()
+        if len(sm):
+            by_subject=sm.groupby(["Class","Subject"]).agg(Marks=("Percent","size"),Average=("Percent","mean")).reset_index()
+            by_subject["Average"]=by_subject["Average"].round(1)
+            st.dataframe(by_subject,use_container_width=True,hide_index=True)
+        else: st.info(f"No marks for {sel_school} this term.")
+        stp=atp_c[atp_c["School"]==sel_school] if len(atp_c) else pd.DataFrame()
+        if len(stp):
+            atp_summary=stp.copy(); atp_summary["Percent Complete"]=pd.to_numeric(atp_summary["Percent Complete"],errors="coerce").fillna(0)
+            st.dataframe(atp_summary.groupby(["Grade","Subject"]).agg(Topics=("Topic Planned","size"),
+                ATP_Average=("Percent Complete","mean"),Behind=("Status",lambda x:int((x=="BEHIND").sum()))).reset_index(),
+                use_container_width=True,hide_index=True)
 
 elif role=="Subject Advisor":
     my_circuit=user.get("circuit",""); my_schools=schools_for_circuit(my_circuit)
     my_subs=[fix_subject(s) for s in (user.get("advisor_subjects") or SUBJECTS)]
-    st.info(f"🗺️ {my_circuit} | {YEAR} {TERM} | {user.get('phase','')} | Schools: {', '.join(my_schools)}")
+    st.info(f"🗺️ {my_circuit} | {YEAR} {TERM} | {user.get('phase','')} | 🔒 Summary only - learner counts, no learner names")
     if not my_schools: st.error(f"No schools found for '{my_circuit}'. Available circuits: {list(CIRCUITS.keys())}")
     subj=st.selectbox("Subject",my_subs)
     learners_df=people_df(my_schools,["Learner"],subj); teachers_df=people_df(my_schools,["Teacher"],subj)
     sub_marks=df_long[(df_long["Subject"]==subj)&(df_long["School"].isin(my_schools))] if not df_long.empty else pd.DataFrame()
-    a,b,c=st.columns(3); a.metric("Learners Taking Subject",len(learners_df))
+    sub_atp=st.session_state.atp[(st.session_state.atp["Subject"].apply(fix_subject)==subj)&
+        (st.session_state.atp["School"].isin(my_schools))] if len(st.session_state.atp) else pd.DataFrame()
+    a,b,c,d=st.columns(4); a.metric("Learners Taking Subject",len(learners_df))
     b.metric("Teachers Teaching Subject",len(teachers_df))
     c.metric(f"Marks Average {TERM}",f"{sub_marks['Percent'].mean():.1f}%" if len(sub_marks) else "No marks")
-    st.markdown(f"### 👩‍🎓 Learners Taking {subj} - Live")
-    if learners_df.empty:
-        st.warning(f"No learners found. Check learner ticked {subj} and school is in circuit.")
-        st.dataframe(people_df(None,["Learner"]),use_container_width=True,hide_index=True)
-    else:
-        st.dataframe(learners_df,use_container_width=True,hide_index=True); st.bar_chart(learners_df.groupby("School").size())
-    st.markdown(f"### 👨‍🏫 Teachers Teaching {subj} - Live"); st.dataframe(teachers_df,use_container_width=True,hide_index=True)
-    st.markdown(f"### 📋 {subj} Marks - {YEAR} {TERM}")
-    if len(sub_marks): st.dataframe(sub_marks,use_container_width=True,hide_index=True)
+    d.metric("ATP Behind",int((sub_atp["Status"]=="BEHIND").sum()) if len(sub_atp) else 0)
+    st.markdown(f"### 🏫 {subj} Summary by School")
+    rows=[]
+    for school in my_schools:
+        sl=learners_df[learners_df["School"]==school] if len(learners_df) else pd.DataFrame()
+        stch=teachers_df[teachers_df["School"]==school] if len(teachers_df) else pd.DataFrame()
+        sm=sub_marks[sub_marks["School"]==school] if len(sub_marks) else pd.DataFrame()
+        sa=sub_atp[sub_atp["School"]==school] if len(sub_atp) else pd.DataFrame()
+        rows.append({"School":school,"Learners":len(sl),"Teachers":len(stch),
+            "Marks Captured":len(sm),"Average %":round(sm["Percent"].mean(),1) if len(sm) else 0,
+            "Pass Rate %":round((sm["Percent"]>=50).mean()*100) if len(sm) else 0,
+            "ATP Average %":round(pd.to_numeric(sa["Percent Complete"],errors="coerce").fillna(0).mean()) if len(sa) else 0,
+            "ATP Behind":int((sa["Status"]=="BEHIND").sum()) if len(sa) else 0})
+    school_summary=pd.DataFrame(rows)
+    st.dataframe(school_summary,use_container_width=True,hide_index=True)
+    if len(school_summary): st.bar_chart(school_summary.set_index("School")[["Average %","Pass Rate %","ATP Average %"]])
+    st.markdown(f"### 🎓 {subj} Learner Counts by Class")
+    if len(learners_df):
+        st.dataframe(learners_df.groupby(["School","Class"]).size().reset_index(name="Learners"),
+            use_container_width=True,hide_index=True)
+    else: st.warning(f"No learners found taking {subj} in {my_circuit}.")
+    st.markdown(f"### 👨‍🏫 Teachers Teaching {subj} - For Support")
+    if len(teachers_df):
+        st.dataframe(teachers_df[["Name","School","Class","Subjects / Allocation"]],use_container_width=True,hide_index=True)
+    else: st.info("No teachers allocated this subject yet.")
+    st.markdown(f"### 📋 {subj} Marks Summary by Class - {YEAR} {TERM}")
+    if len(sub_marks):
+        marks_summary=sub_marks.groupby(["School","Class","Assessment"]).agg(
+            Marks=("Percent","size"),Average=("Percent","mean")).reset_index()
+        marks_summary["Average"]=marks_summary["Average"].round(1)
+        st.dataframe(marks_summary,use_container_width=True,hide_index=True)
     else: st.info("No marks captured this term yet.")
-    show_atp(st.session_state.atp[(st.session_state.atp["Subject"].apply(fix_subject)==subj)&
-        (st.session_state.atp["School"].isin(my_schools))],f"📅 {subj} ATP")
+    st.markdown(f"### 📅 {subj} ATP Summary")
+    if len(sub_atp):
+        atp_summary=sub_atp.copy(); atp_summary["Percent Complete"]=pd.to_numeric(atp_summary["Percent Complete"],errors="coerce").fillna(0)
+        st.dataframe(atp_summary.groupby(["School","Grade"]).agg(Topics=("Topic Planned","size"),
+            ATP_Average=("Percent Complete","mean"),Behind=("Status",lambda x:int((x=="BEHIND").sum()))).reset_index(),
+            use_container_width=True,hide_index=True)
+        behind=atp_summary[atp_summary["Status"]=="BEHIND"]
+        if len(behind):
+            st.error("🚨 Behind - Support Needed")
+            st.dataframe(behind[["Teacher","School","Grade","Week","Topic Planned","Percent Complete","Challenge","Support Needed"]],
+                use_container_width=True,hide_index=True)
+    else: st.info("No ATP updates this term.")
 
 save_state()
