@@ -1,7 +1,14 @@
 import streamlit as st
 import pandas as pd
-import hashlib, hmac, html, time, base64
+import hashlib, hmac, html, time, base64, math
 from io import BytesIO
+from datetime import datetime
+try:
+    from zoneinfo import ZoneInfo
+    SA_TZ = ZoneInfo("Africa/Johannesburg")
+except Exception:
+    SA_TZ = None
+def sa_now(): return datetime.now(SA_TZ) if SA_TZ else datetime.now()
 
 try:
     from reportlab.lib.pagesizes import A4
@@ -26,8 +33,26 @@ if secret("LICENCE_ACTIVE", "True").lower() != "true":
 CAPS_SUBJECTS = ["Siswati HL","English HL","English FAL","Afrikaans FAL","IsiZulu HL","IsiZulu FAL","Sepedi HL","Sesotho HL","Setswana HL","Xitsonga HL","Tshivenda HL","IsiXhosa HL","Mathematics","Mathematical Literacy","Technical Mathematics","Life Orientation","Physical Sciences","Life Sciences","Agricultural Sciences","Accounting","Business Studies","Economics","Geography","History","Tourism","Consumer Studies","CAT","Information Technology","Engineering Graphics and Design","Visual Arts","Dramatic Arts","Music","Religion Studies","Technical Sciences","Civil Technology","Electrical Technology","Mechanical Technology","Natural Sciences","Social Sciences","Technology","Creative Arts","EMS","Life Skills"]
 
 def caps_level(p):
-    p = float(p or 0)
+    try: p = float(p)
+    except Exception: p = 0
+    if math.isnan(p): p = 0
     return 7 if p>=80 else 6 if p>=70 else 5 if p>=60 else 4 if p>=50 else 3 if p>=40 else 2 if p>=30 else 1
+
+def clean_json(x):
+    if isinstance(x, dict): return {str(k): clean_json(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)): return [clean_json(v) for v in x]
+    if x is pd.NA: return ""
+    try:
+        if pd.isna(x): return ""
+    except Exception: pass
+    if isinstance(x, float) and (math.isnan(x) or math.isinf(x)): return ""
+    if hasattr(x, "item"):
+        try: return clean_json(x.item())
+        except Exception: pass
+    return x
+
+def df_records(df):
+    return clean_json(df.where(pd.notnull(df), "").to_dict("records"))
 
 def hash_pw(pw): return hashlib.pbkdf2_hmac("sha256", pw.encode(), b"SchoolProSA-v1", 100000).hex()
 def check_pw(pw, hashed): return hmac.compare_digest(hash_pw(pw), hashed)
@@ -60,13 +85,13 @@ def decode_files(items):
 def save_state():
     if not supabase: return
     try:
-        data={"users_db":st.session_state.users_db,"announcement":st.session_state.announcement,
+        data=clean_json({"users_db":st.session_state.users_db,"announcement":st.session_state.announcement,
         "attendance":st.session_state.attendance,"tasks":encode_files(st.session_state.tasks),
         "tools":encode_files(st.session_state.tools),"subjects":st.session_state.subjects,
-        "marks_long":st.session_state.marks_long.to_dict("records"),
-        "fees_detail":st.session_state.fees_detail.to_dict("records"),
-        "atp":st.session_state.atp.to_dict("records"),
-        "circuit_schools":st.session_state.circuit_schools.to_dict("records")}
+        "marks_long":df_records(st.session_state.marks_long),
+        "fees_detail":df_records(st.session_state.fees_detail),
+        "atp":df_records(st.session_state.atp),
+        "circuit_schools":df_records(st.session_state.circuit_schools)})
         supabase.table("schoolpro_state").upsert({"id":"main","data":data}).execute()
         st.session_state.db_error=""
     except Exception as e: st.session_state.db_error=str(e)[:200]
@@ -80,12 +105,12 @@ def load_state():
         d=res.data[0]["data"]
         if d.get("users_db"): st.session_state.users_db=d["users_db"]
         if d.get("announcement"): st.session_state.announcement=d["announcement"]
-        if d.get("attendance") is not None: st.session_state.attendance=d["attendance"]
+        if isinstance(d.get("attendance"), list): st.session_state.attendance=d["attendance"]
         if d.get("tasks") is not None: st.session_state.tasks=decode_files(d["tasks"])
         if d.get("tools") is not None: st.session_state.tools=decode_files(d["tools"])
         if d.get("subjects"): st.session_state.subjects=d["subjects"]
         for key in ["marks_long","fees_detail","atp","circuit_schools"]:
-            if d.get(key): st.session_state[key]=pd.DataFrame(d[key])
+            if d.get(key): st.session_state[key]=pd.DataFrame(d[key]).fillna("")
         if secret("ADMIN_PASS") and "admin" in st.session_state.users_db:
             st.session_state.users_db["admin"]["pass_hash"]=hash_pw(secret("ADMIN_PASS"))
     except Exception as e: st.session_state.db_error=str(e)[:200]
@@ -100,18 +125,19 @@ div.stButton>button{min-height:58px;font-size:19px!important;border-radius:15px;
 </style>""", unsafe_allow_html=True)
 
 def make_pdf(title, subtitle, headers, rows, footer):
+    rows=[[clean_json(x) for x in r] for r in rows]
     if not HAS_PDF:
         return (f"SchoolPro SA\n{title}\n{subtitle}\n"+"\n".join(" | ".join(map(str,r)) for r in rows)+f"\n{footer}").encode()
     buf=BytesIO(); doc=SimpleDocTemplate(buf,pagesize=A4,topMargin=18*mm,bottomMargin=18*mm); s=getSampleStyleSheet()
     story=[Paragraph("<b><font color='#1e88e5' size=22>SchoolPro SA</font></b>",s["Title"]),
-           Paragraph(f"<b>{html.escape(title)}</b>",s["Heading1"]),Paragraph(html.escape(subtitle),s["Normal"]),Spacer(1,10)]
+           Paragraph(f"<b>{html.escape(str(title))}</b>",s["Heading1"]),Paragraph(html.escape(str(subtitle)),s["Normal"]),Spacer(1,10)]
     data=[[html.escape(str(x)) for x in headers]]+[[html.escape(str(x)) for x in r] for r in rows]
     t=Table(data,repeatRows=1)
     t.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#1e88e5")),("TEXTCOLOR",(0,0),(-1,0),colors.white),
         ("GRID",(0,0),(-1,-1),.5,colors.grey),("ROWBACKGROUNDS",(0,1),(-1,-1),[colors.white,colors.HexColor("#e3f2fd")]),
         ("ALIGN",(0,0),(-1,-1),"CENTER"),("TOPPADDING",(0,0),(-1,-1),7),("BOTTOMPADDING",(0,0),(-1,-1),7)]))
-    story+=[t,Spacer(1,14),Paragraph(html.escape(footer),s["Normal"]),Spacer(1,22),
-            Paragraph("Principal Signature: __________________ &nbsp;&nbsp; Date: __________",s["Normal"])]
+    story+=[t,Spacer(1,14),Paragraph(html.escape(str(footer)),s["Normal"]),Spacer(1,22),
+            Paragraph("Teacher Signature: __________________ &nbsp;&nbsp; Principal Signature: __________________ &nbsp;&nbsp; Date: __________",s["Normal"])]
     doc.build(story); buf.seek(0); return buf.getvalue()
 
 def make_user(pw, role, name, grade="", child="", klass="", school=SCHOOL, allocations=None):
@@ -127,7 +153,7 @@ if "users_db" not in st.session_state:
         "circuit1":make_user("1234","Circuit Manager","Mr Khoza",school="eManzana Circuit"),
         "advisor1":make_user("1234","Subject Advisor","Mrs Mabuza",school="eManzana Circuit")}
 for k,v in [("user",None),("login_time",0),("failed",0),("locked_until",0),("db_error",""),
-            ("announcement","Welcome to SchoolPro SA - Learn, Grow, Shine!"),("attendance",{}),("tools",[]),
+            ("announcement","Welcome to SchoolPro SA - Learn, Grow, Shine!"),("attendance",[]),("tools",[]),
             ("subjects",CAPS_SUBJECTS.copy())]:
     if k not in st.session_state: st.session_state[k]=v
 if "tasks" not in st.session_state:
@@ -136,42 +162,45 @@ if "marks_long" not in st.session_state:
     st.session_state.marks_long=pd.DataFrame([
         {"Learner":"Thabo Mokoena","Class":"Grade 10A","Subject":"Mathematics","Assessment":"Test 1","Mark":36,"Total":50},
         {"Learner":"Zanele Nkosi","Class":"Grade 10A","Subject":"Mathematics","Assessment":"Test 1","Mark":44,"Total":50},
-        {"Learner":"Sibusiso Dlamini","Class":"Grade 10A","Subject":"Mathematics","Assessment":"Test 1","Mark":22,"Total":50},
-        {"Learner":"Nokuthula Maseko","Class":"Grade 10A","Subject":"Mathematics","Assessment":"Test 1","Mark":31,"Total":50},
-        {"Learner":"Bongani Shabangu","Class":"Grade 10A","Subject":"Mathematics","Assessment":"Test 1","Mark":18,"Total":50}])
+        {"Learner":"Sibusiso Dlamini","Class":"Grade 10A","Subject":"Mathematics","Assessment":"Test 1","Mark":22,"Total":50}])
 if "fees_detail" not in st.session_state:
     st.session_state.fees_detail=pd.DataFrame([
         {"Learner":"Thabo Mokoena","School":SCHOOL,"Fee Type":"School Fees Term 3","Amount Due":500,"Amount Paid":0},
-        {"Learner":"Zanele Nkosi","School":SCHOOL,"Fee Type":"School Fees Term 3","Amount Due":500,"Amount Paid":500},
-        {"Learner":"Sibusiso Dlamini","School":SCHOOL,"Fee Type":"School Fees Term 3","Amount Due":500,"Amount Paid":0}])
+        {"Learner":"Zanele Nkosi","School":SCHOOL,"Fee Type":"School Fees Term 3","Amount Due":500,"Amount Paid":500}])
 if "atp" not in st.session_state:
     st.session_state.atp=pd.DataFrame([
-        {"Teacher":"Mr Malambe","School":SCHOOL,"Grade":"Grade 10A","Subject":"Mathematics","Term":"Term 3","Week":"Week 5","Topic Planned":"Trigonometry - Equations","Topic Covered":"Equations started","Percent Complete":60,"Status":"IN PROGRESS","Date Updated":"2026-12-08","Challenge":"","Support Needed":""},
-        {"Teacher":"Mrs Dlamini","School":SCHOOL,"Grade":"Grade 10A","Subject":"Physical Sciences","Term":"Term 3","Week":"Week 5","Topic Planned":"Chemical Reactions","Topic Covered":"Introduction only","Percent Complete":30,"Status":"BEHIND","Date Updated":"2026-12-08","Challenge":"No lab chemicals","Support Needed":"Circuit support"}])
+        {"Teacher":"Mr Malambe","School":SCHOOL,"Grade":"Grade 10A","Subject":"Mathematics","Term":"Term 3","Week":"Week 5","Topic Planned":"Trigonometry - Equations","Topic Covered":"Equations started","Percent Complete":60,"Status":"IN PROGRESS","Date Updated":"2026-12-08","Challenge":"","Support Needed":""}])
 if "circuit_schools" not in st.session_state:
     st.session_state.circuit_schools=pd.DataFrame([
         {"School":SCHOOL,"Learners":542,"Maths Avg":62.4,"Overall Avg":64.1,"Pass Rate":78,"Attendance":94,"Tablets Used":32},
-        {"School":"Sibange Primary","Learners":310,"Maths Avg":58.2,"Overall Avg":61.5,"Pass Rate":71,"Attendance":91,"Tablets Used":15},
         {"School":"Lomshiyo High","Learners":480,"Maths Avg":41.3,"Overall Avg":48.9,"Pass Rate":52,"Attendance":85,"Tablets Used":8}])
 
 load_state()
+if isinstance(st.session_state.attendance, dict): st.session_state.attendance=[]
+for key in ["marks_long","fees_detail","atp","circuit_schools"]:
+    st.session_state[key]=st.session_state[key].fillna("")
 SUBJECTS=st.session_state.subjects
 
 def get_summary():
     df=st.session_state.marks_long.copy()
     if df.empty: return pd.DataFrame(columns=["Learner","Average","Level","Status"]),df
-    df["Percent"]=(df["Mark"]/df["Total"]*100).round(1)
+    df["Mark"]=pd.to_numeric(df["Mark"],errors="coerce").fillna(0)
+    df["Total"]=pd.to_numeric(df["Total"],errors="coerce").replace(0,1).fillna(1)
+    df["Percent"]=(df["Mark"]/df["Total"]*100).round(1).fillna(0)
     df["Level"]=df["Percent"].apply(caps_level)
-    pivot=df.groupby(["Learner","Subject"])["Percent"].mean().round(1).unstack().reset_index()
+    pivot=df.groupby(["Learner","Subject"])["Percent"].mean().round(1).unstack().reset_index().fillna("")
     subs=[c for c in pivot.columns if c!="Learner"]
-    pivot["Average"]=pivot[subs].mean(axis=1,skipna=True).fillna(0).round(1)
+    pivot["Average"]=pivot[subs].replace("",pd.NA).mean(axis=1,skipna=True).fillna(0).round(1)
     pivot["Level"]=pivot["Average"].apply(caps_level)
     pivot["Status"]=pivot["Average"].apply(lambda x:"PASS" if x>=50 else "AT RISK")
-    return pivot,df
+    return pivot.fillna(""),df.fillna("")
 
 def fees_with_balance(df):
-    out=df.copy(); out["Balance"]=out["Amount Due"]-out["Amount Paid"]
-    out["Status"]=out["Balance"].apply(lambda x:"PAID" if x<=0 else "PARTIAL/UNPAID"); return out
+    out=df.copy()
+    out["Amount Due"]=pd.to_numeric(out["Amount Due"],errors="coerce").fillna(0)
+    out["Amount Paid"]=pd.to_numeric(out["Amount Paid"],errors="coerce").fillna(0)
+    out["Balance"]=out["Amount Due"]-out["Amount Paid"]
+    out["Status"]=out["Balance"].apply(lambda x:"PAID" if x<=0 else "PARTIAL/UNPAID"); return out.fillna("")
 
 def hero(title,subtitle):
     st.markdown(f"<div class='hero'><h1>{html.escape(title)}</h1><p>{html.escape(subtitle)}</p><p>{html.escape(st.session_state.announcement)}</p></div>",unsafe_allow_html=True)
@@ -179,22 +208,30 @@ def hero(title,subtitle):
 def show_atp(df,title="📅 ATP Curriculum Coverage"):
     st.markdown(f"### {title}")
     if df.empty: st.info("No ATP updates yet."); return
+    df=df.copy(); df["Percent Complete"]=pd.to_numeric(df["Percent Complete"],errors="coerce").fillna(0)
     a,b,c=st.columns(3)
     a.metric("ATP Average Complete",f"{df['Percent Complete'].mean():.0f}%")
     b.metric("Completed Topics",int((df["Status"]=="COMPLETED").sum()))
     c.metric("Behind / Need Support",int((df["Status"]=="BEHIND").sum()))
     st.bar_chart(df.groupby("Subject")["Percent Complete"].mean())
-    st.dataframe(df,use_container_width=True,hide_index=True)
+    st.dataframe(df.fillna(""),use_container_width=True,hide_index=True)
     behind=df[df["Status"]=="BEHIND"]
     if not behind.empty:
         st.error("🚨 Behind on ATP - Intervention Needed")
-        st.dataframe(behind[["Teacher","Subject","Grade","Week","Topic Planned","Percent Complete","Challenge","Support Needed"]],use_container_width=True,hide_index=True)
+        st.dataframe(behind[["Teacher","Subject","Grade","Week","Topic Planned","Percent Complete","Challenge","Support Needed"]].fillna(""),use_container_width=True,hide_index=True)
+
+def register_pdf(school, klass, reg_date, reg_time, teacher, reg):
+    p=int((reg["Status"]=="PRESENT").sum()); ab=int((reg["Status"]=="ABSENT").sum()); la=int((reg["Status"]=="LATE").sum())
+    rows=[[r["Learner"],r["Status"],r["Time In"],r["Reason"]] for _,r in reg.iterrows()]
+    return make_pdf(f"Attendance Register - {klass}",
+        f"{school} | Date: {reg_date} | Time Marked: {reg_time} | Teacher: {teacher} | Present {p} Absent {ab} Late {la} Total {len(reg)}",
+        ["Learner","Status","Time In","Reason"],rows,"Official SchoolPro SA Attendance Register")
 
 if st.session_state.user and time.time()-st.session_state.login_time>1800:
     st.session_state.user=None; st.warning("Session expired. Please login again.")
 
 if not st.session_state.user:
-    hero("🏫 SchoolPro SA 🌟","Tablet Edition | Marks | ATP | Fees | Reports")
+    hero("🏫 SchoolPro SA 🌟","Tablet Edition | Marks | Attendance | ATP | Fees | Reports")
     if supabase and not st.session_state.db_error: st.success("🟢 DATABASE CONNECTED - Data saves permanently")
     elif st.session_state.db_error: st.error("DB Error: "+st.session_state.db_error)
     else: st.warning("🟡 DEMO MODE - Add Supabase secrets")
@@ -224,7 +261,9 @@ elif st.session_state.db_error: st.sidebar.error("DB Error: "+st.session_state.d
 else: st.sidebar.warning("🟡 DEMO MODE")
 if st.sidebar.button("Log Out"): save_state(); st.session_state.user=None; st.rerun()
 
-df_marks,df_long=get_summary(); fees_df=fees_with_balance(st.session_state.fees_detail); circuit_df=st.session_state.circuit_schools
+df_marks,df_long=get_summary(); fees_df=fees_with_balance(st.session_state.fees_detail); circuit_df=st.session_state.circuit_schools.copy()
+for col in ["Learners","Maths Avg","Overall Avg","Pass Rate","Attendance"]:
+    if col in circuit_df: circuit_df[col]=pd.to_numeric(circuit_df[col],errors="coerce").fillna(0)
 hero(f"Welcome, {user['name']}! 👋",f"{role} | {user.get('school','')}")
 
 if role=="Super Admin":
@@ -275,28 +314,66 @@ elif role=="Teacher":
     my_classes=sorted({x.split(" | ")[0] for x in alloc}) or [user.get("class") or "Grade 10A"]
     my_subjects=sorted({x.split(" | ")[1] for x in alloc if " | " in x}) or SUBJECTS
     st.info("📚 My allocation: "+(", ".join(alloc) if alloc else "Not allocated yet, ask Admin"))
+
+    st.markdown("## ✅ Attendance Register")
+    now=sa_now(); a,b,c=st.columns(3)
+    att_date=a.date_input("Register Date",value=now.date())
+    att_class=b.selectbox("Register Class",my_classes,key="att_class")
+    att_time=c.text_input("Time Marked",value=now.strftime("%H:%M"))
+    st.caption(f"Teacher: {user['name']} | Date: {att_date} | Time: {att_time} SAST")
+    reg_learners=sorted({v["name"] for v in st.session_state.users_db.values()
+        if v["role"]=="Learner" and v.get("grade")==att_class and v.get("school")==my_school}) or \
+        sorted({r["Learner"] for _,r in st.session_state.marks_long.iterrows() if str(r["Learner"])})
+    old={r["Learner"]:r for r in st.session_state.attendance if r.get("Date")==str(att_date) and r.get("Class")==att_class}
+    rows=[{"Learner":l,"Status":old.get(l,{}).get("Status","PRESENT"),
+           "Time In":old.get(l,{}).get("Time In",att_time),"Reason":old.get(l,{}).get("Reason","")} for l in reg_learners]
+    reg=st.data_editor(pd.DataFrame(rows),use_container_width=True,hide_index=True,height=320,
+        column_config={"Learner":st.column_config.TextColumn(disabled=True),
+            "Status":st.column_config.SelectboxColumn(options=["PRESENT","ABSENT","LATE","EXCUSED"]),
+            "Time In":st.column_config.TextColumn(help="e.g. 07:45"),
+            "Reason":st.column_config.TextColumn(help="Reason if absent/late")}).fillna("")
+    p=int((reg["Status"]=="PRESENT").sum()); ab=int((reg["Status"]=="ABSENT").sum()); la=int((reg["Status"]=="LATE").sum())
+    st.info(f"📅 {att_date} {att_time} | Present: {p} | Absent: {ab} | Late: {la} | Total: {len(reg)}")
+    if st.button("SAVE REGISTER 💾"):
+        st.session_state.attendance=[r for r in st.session_state.attendance
+            if not (r.get("Date")==str(att_date) and r.get("Class")==att_class)]
+        for _,r in reg.iterrows():
+            st.session_state.attendance.append({"Date":str(att_date),"Time Marked":att_time,"Class":att_class,
+                "Teacher":user["name"],"School":my_school,"Learner":str(r["Learner"]),"Status":str(r["Status"]),
+                "Time In":str(r["Time In"]),"Reason":str(r["Reason"])})
+        save_state(); st.success(f"Register saved: {att_class} | {att_date} {att_time}"); st.rerun()
+    a,b=st.columns(2)
+    a.download_button("🖨️ PRINT / DOWNLOAD PDF REGISTER",register_pdf(my_school,att_class,att_date,att_time,user["name"],reg),
+        f"Register_{att_class}_{att_date}.pdf","application/pdf")
+    b.download_button("⬇️ DOWNLOAD CSV REGISTER",reg.to_csv(index=False).encode(),f"Register_{att_class}_{att_date}.csv","text/csv")
+    if st.session_state.attendance:
+        st.markdown("#### 📋 Register History")
+        hist=pd.DataFrame(st.session_state.attendance).fillna("").sort_values(["Date","Class","Learner"],ascending=[False,True,True])
+        st.dataframe(hist,use_container_width=True,hide_index=True)
+
     st.markdown("## 📚 Capture Marks - Short Way")
     a,b,c,d=st.columns(4)
     klass=a.selectbox("Class",my_classes); subject=b.selectbox("Subject",my_subjects)
     assessment=c.selectbox("Assessment",["Test 1","Test 2","Assignment 1","Assignment 2","Exam"])
     total=d.number_input("Out of",10,100,50,5)
     class_learners=sorted({v["name"] for v in st.session_state.users_db.values() if v["role"]=="Learner" and v.get("grade")==klass and v.get("school")==my_school})
-    learners=class_learners or sorted({r["Learner"] for _,r in st.session_state.marks_long.iterrows()})
+    learners=class_learners or reg_learners
     existing=df_long[(df_long["Subject"]==subject)&(df_long["Assessment"]==assessment)] if not df_long.empty else pd.DataFrame()
     rows=[]
     for learner in learners:
-        old=existing[existing["Learner"]==learner] if not existing.empty else pd.DataFrame()
-        rows.append({"Learner":learner,"Mark":int(old.iloc[0]["Mark"]) if len(old) else 0})
+        oldm=existing[existing["Learner"]==learner] if not existing.empty else pd.DataFrame()
+        rows.append({"Learner":learner,"Mark":int(oldm.iloc[0]["Mark"]) if len(oldm) else 0})
     edited=st.data_editor(pd.DataFrame(rows),use_container_width=True,hide_index=True,height=320,
         column_config={"Learner":st.column_config.TextColumn(disabled=True),"Mark":st.column_config.NumberColumn(min_value=0,max_value=int(total))})
+    edited["Mark"]=pd.to_numeric(edited["Mark"],errors="coerce").fillna(0)
     preview=edited.copy(); preview["Percent"]=(preview["Mark"]/total*100).round(1)
-    preview["Grade"]=preview["Percent"].apply(lambda p:f"Level {caps_level(p)}")
-    st.markdown("#### 👀 Preview - Percent and Grade"); st.dataframe(preview,use_container_width=True,hide_index=True)
+    preview["Grade"]=preview["Percent"].apply(lambda x:f"Level {caps_level(x)}")
+    st.markdown("#### 👀 Preview - Percent and Grade"); st.dataframe(preview.fillna(""),use_container_width=True,hide_index=True)
     if st.button("SAVE MARKS 💾"):
         df=st.session_state.marks_long; df=df[~((df["Subject"]==subject)&(df["Assessment"]==assessment))]
         add=pd.DataFrame([{"Learner":r["Learner"],"Class":klass,"Subject":subject,"Assessment":assessment,
             "Mark":max(0,min(int(r["Mark"]),int(total))),"Total":int(total)} for _,r in edited.iterrows()])
-        st.session_state.marks_long=pd.concat([df,add],ignore_index=True); save_state(); st.success("Marks saved permanently"); st.rerun()
+        st.session_state.marks_long=pd.concat([df,add],ignore_index=True).fillna(""); save_state(); st.success("Marks saved permanently"); st.rerun()
     st.markdown("#### All Captured Marks with Grades"); st.dataframe(df_long,use_container_width=True,hide_index=True)
 
     st.markdown("### 🧰 My Tools - Planning / ATP / Worksheets")
@@ -332,7 +409,7 @@ elif role=="Teacher":
                 st.session_state.atp=pd.concat([st.session_state.atp,pd.DataFrame([{"Teacher":user["name"],"School":my_school,
                     "Grade":atp_grade,"Subject":atp_subject,"Term":atp_term,"Week":atp_week,"Topic Planned":planned.strip(),
                     "Topic Covered":covered.strip(),"Percent Complete":atp_percent,"Status":atp_status,
-                    "Date Updated":str(pd.Timestamp.today().date()),"Challenge":challenge.strip(),"Support Needed":support.strip()}])],ignore_index=True)
+                    "Date Updated":str(sa_now().date()),"Challenge":challenge.strip(),"Support Needed":support.strip()}])],ignore_index=True).fillna("")
                 save_state(); st.success("ATP saved permanently"); st.rerun()
     show_atp(st.session_state.atp[st.session_state.atp["Teacher"]==user["name"]],"My ATP Progress")
 
@@ -347,11 +424,6 @@ elif role=="Teacher":
                 st.session_state.tasks.append({"title":tt.strip(),"subject":ts,"due":td,"done_by":[],
                     "pdf_name":pdf.name if pdf else None,"pdf_data":pdf.read() if pdf else None})
                 save_state(); st.success("Task sent and saved")
-    st.markdown("### ✅ Attendance")
-    for learner in learners:
-        present=st.checkbox(f"{learner} Present",value=True,key=f"att_{learner}")
-        st.session_state.attendance[learner]="PRESENT" if present else "ABSENT"
-    if st.button("SAVE ATTENDANCE"): save_state(); st.success("Attendance saved permanently")
 
 elif role in ("Learner","Parent"):
     child=user["name"] if role=="Learner" else user.get("child","")
@@ -362,9 +434,13 @@ elif role in ("Learner","Parent"):
     status=str(mine.iloc[0]["Status"]) if len(mine) else "NO MARKS YET"
     a,b,c=st.columns(3); a.metric("Average",f"{avg}%"); b.metric("Grade",f"Level {level}"); c.metric("Status",status)
     st.dataframe(df_long[df_long["Learner"]==child],use_container_width=True,hide_index=True)
+    st.markdown("### ✅ My Attendance")
+    my_att=[r for r in st.session_state.attendance if r.get("Learner")==child]
+    if my_att: st.dataframe(pd.DataFrame(my_att).fillna("").sort_values("Date",ascending=False),use_container_width=True,hide_index=True)
+    else: st.info("No attendance recorded yet.")
     st.markdown("### 📅 What We Are Learning Now - ATP")
     current=st.session_state.atp.sort_values("Date Updated").tail(5)
-    if not current.empty: st.dataframe(current[["Subject","Grade","Week","Topic Planned","Topic Covered","Percent Complete","Status"]],use_container_width=True,hide_index=True)
+    if not current.empty: st.dataframe(current[["Subject","Grade","Week","Topic Planned","Topic Covered","Percent Complete","Status"]].fillna(""),use_container_width=True,hide_index=True)
     st.markdown("### 📝 Tasks")
     for i,task in enumerate(st.session_state.tasks):
         done=child in task.get("done_by",[])
@@ -385,18 +461,32 @@ elif role=="Principal":
     c.metric("Fees Owed",f"R{school_fees['Balance'].sum():,.0f}")
     d.metric("Passing",f"{int((df_marks['Average']>=50).sum()) if len(df_marks) else 0}/{len(df_marks)}")
     st.dataframe(df_marks,use_container_width=True,hide_index=True)
+    st.markdown("### ✅ Attendance Registers - Print")
+    if st.session_state.attendance:
+        adf=pd.DataFrame(st.session_state.attendance).fillna("")
+        if "School" in adf: adf=adf[adf["School"]==my_school]
+        if not adf.empty:
+            a,b=st.columns(2)
+            sel_date=a.selectbox("Register Date",sorted(adf["Date"].unique(),reverse=True))
+            sel_class=b.selectbox("Register Class",sorted(adf[adf["Date"]==sel_date]["Class"].unique()))
+            view=adf[(adf["Date"]==sel_date)&(adf["Class"]==sel_class)]
+            st.dataframe(view,use_container_width=True,hide_index=True)
+            st.download_button("🖨️ PRINT / DOWNLOAD PDF REGISTER",
+                register_pdf(my_school,sel_class,sel_date,view.iloc[0]["Time Marked"],view.iloc[0]["Teacher"],view),
+                f"Register_{sel_class}_{sel_date}.pdf","application/pdf")
+    else: st.info("No registers saved yet.")
     show_atp(st.session_state.atp[st.session_state.atp["School"]==my_school])
     st.markdown("### 🧰 Teacher Tools - Planning / ATP")
     for i,t in enumerate(st.session_state.tools):
         st.write(f"🧰 {t['teacher']} | {t['type']} | {t['class']} | {t['subject']} | {t['title']}")
         if t.get("file_data"): st.download_button("⬇️ Download",t["file_data"],t["file_name"],key=f"ptool_{i}")
     st.markdown(f"### 💰 Fees - {html.escape(my_school)} Only")
-    edited=st.data_editor(school_fees[["Learner","School","Fee Type","Amount Due","Amount Paid"]],use_container_width=True,hide_index=True,num_rows="dynamic")
+    edited=st.data_editor(school_fees[["Learner","School","Fee Type","Amount Due","Amount Paid"]],use_container_width=True,hide_index=True,num_rows="dynamic").fillna("")
     if st.button("SAVE FEES 💾"):
         edited["Amount Due"]=pd.to_numeric(edited["Amount Due"],errors="coerce").fillna(0).clip(lower=0)
         edited["Amount Paid"]=pd.to_numeric(edited["Amount Paid"],errors="coerce").fillna(0).clip(lower=0); edited["School"]=my_school
         other=st.session_state.fees_detail[st.session_state.fees_detail["School"]!=my_school]
-        st.session_state.fees_detail=pd.concat([other,edited],ignore_index=True); save_state(); st.success("Fees saved permanently"); st.rerun()
+        st.session_state.fees_detail=pd.concat([other,edited],ignore_index=True).fillna(""); save_state(); st.success("Fees saved permanently"); st.rerun()
     rows=[[r["Learner"],r["Average"],r["Level"],r["Status"]] for _,r in df_marks.iterrows()]
     pdf=make_pdf(f"{my_school} - Term 3 Report",f"Principal: {user['name']}",["Learner","Average %","Level","Status"],rows,"Official SchoolPro SA Report")
     st.download_button("⬇️ DOWNLOAD OFFICIAL SCHOOL PDF",pdf,"Official_Report.pdf","application/pdf")
@@ -406,7 +496,10 @@ elif role=="Circuit Manager":
     a,b,c,d=st.columns(4)
     a.metric("Total Learners",int(circuit_df["Learners"].sum())); b.metric("Circuit Average",f"{circuit_df['Overall Avg'].mean():.1f}%")
     c.metric("Avg Pass Rate",f"{circuit_df['Pass Rate'].mean():.0f}%"); d.metric("Avg Attendance",f"{circuit_df['Attendance'].mean():.0f}%")
-    st.bar_chart(circuit_df.set_index("School")["Overall Avg"]); st.dataframe(circuit_df,use_container_width=True,hide_index=True)
+    st.bar_chart(circuit_df.set_index("School")["Overall Avg"]); st.dataframe(circuit_df.fillna(""),use_container_width=True,hide_index=True)
+    if st.session_state.attendance:
+        st.markdown("### ✅ Attendance Registers")
+        st.dataframe(pd.DataFrame(st.session_state.attendance).fillna("").sort_values("Date",ascending=False),use_container_width=True,hide_index=True)
     show_atp(st.session_state.atp,"📅 ATP Coverage - All Schools")
     rows=[[r["School"],r["Learners"],r["Maths Avg"],r["Overall Avg"],r["Pass Rate"],r["Attendance"]] for _,r in circuit_df.iterrows()]
     pdf=make_pdf("eManzana Circuit - Term 3 Report","Marks and ATP only",["School","Learners","Maths Avg","Overall Avg","Pass %","Attend %"],rows,"Official SchoolPro SA Circuit Report")
