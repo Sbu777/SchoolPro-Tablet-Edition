@@ -87,39 +87,73 @@ def decode_files(items):
             if k in x: x[k]=base64.b64decode(x[k]) if x.get(k) else None
         out.append(x)
     return out
-def save_state():
-    if not supabase: return
-    try:
-        data=clean_json({"users_db":st.session_state.users_db,"announcement":st.session_state.announcement,
-        "attendance":st.session_state.attendance,"tasks":encode_files(st.session_state.tasks),
-        "tools":encode_files(st.session_state.tools),"subjects":st.session_state.subjects,
-        "circuits":st.session_state.circuits,"marks_long":df_records(st.session_state.marks_long),
-        "fees_detail":df_records(st.session_state.fees_detail),"atp":df_records(st.session_state.atp),
-        "circuit_schools":df_records(st.session_state.circuit_schools)})
-        supabase.table("schoolpro_state").upsert({"id":"main","data":data}).execute(); st.session_state.db_error=""
-    except Exception as e: st.session_state.db_error=str(e)[:200]
+MARKS_COLS=["Learner","School","Class","Subject","Assessment","Mark","Total","Year","Term"]
+FEES_COLS=["Learner","School","Fee Type","Amount Due","Amount Paid","Year","Term"]
+ATP_COLS=["Teacher","School","Grade","Subject","Term","Week","Topic Planned","Topic Covered","Percent Complete","Status","Date Updated","Challenge","Support Needed","Year"]
+def empty_term():
+    st.session_state.attendance=[]; st.session_state.tasks=[]; st.session_state.tools=[]
+    st.session_state.marks_long=pd.DataFrame(columns=MARKS_COLS)
+    st.session_state.fees_detail=pd.DataFrame(columns=FEES_COLS)
+    st.session_state.atp=pd.DataFrame(columns=ATP_COLS)
+def apply_global(d):
+    if d.get("users_db"): st.session_state.users_db=d["users_db"]
+    if d.get("announcement"): st.session_state.announcement=d["announcement"]
+    if d.get("subjects"): st.session_state.subjects=sorted(set(fix_subject(s) for s in d["subjects"]))
+    if isinstance(d.get("circuits"),dict) and d["circuits"]: st.session_state.circuits=d["circuits"]
+    if d.get("circuit_schools"): st.session_state.circuit_schools=pd.DataFrame(d["circuit_schools"]).fillna("")
+    for v in st.session_state.users_db.values():
+        if v.get("allocations"): v["allocations"]=[clean_allocation(a) for a in v["allocations"]]
+        if v.get("advisor_subjects"): v["advisor_subjects"]=[fix_subject(s) for s in v["advisor_subjects"]]
+        if v.get("learner_subjects"): v["learner_subjects"]=[fix_subject(s) for s in v["learner_subjects"]]
+    if secret("ADMIN_PASS") and "admin" in st.session_state.users_db:
+        st.session_state.users_db["admin"]["pass_hash"]=hash_pw(secret("ADMIN_PASS"))
+def apply_term(d):
+    empty_term()
+    if isinstance(d.get("attendance"),list): st.session_state.attendance=d["attendance"]
+    if d.get("tasks") is not None: st.session_state.tasks=decode_files(d["tasks"])
+    if d.get("tools") is not None: st.session_state.tools=decode_files(d["tools"])
+    for key,cols in [("marks_long",MARKS_COLS),("fees_detail",FEES_COLS),("atp",ATP_COLS)]:
+        if d.get(key):
+            df=pd.DataFrame(d[key]).fillna("")
+            for c in cols:
+                if c not in df.columns: df[c]=""
+            st.session_state[key]=df
+def fetch_row(row_id):
+    res=supabase.table("schoolpro_state").select("data").eq("id",row_id).execute()
+    return res.data[0]["data"] if res.data else None
 def load_state():
     if not supabase or st.session_state.get("db_loaded"): return
     st.session_state.db_loaded=True
     try:
-        res=supabase.table("schoolpro_state").select("data").eq("id","main").execute()
-        if not res.data: return
-        d=res.data[0]["data"]
-        if d.get("users_db"): st.session_state.users_db=d["users_db"]
-        if d.get("announcement"): st.session_state.announcement=d["announcement"]
-        if isinstance(d.get("attendance"),list): st.session_state.attendance=d["attendance"]
-        if d.get("tasks") is not None: st.session_state.tasks=decode_files(d["tasks"])
-        if d.get("tools") is not None: st.session_state.tools=decode_files(d["tools"])
-        if d.get("subjects"): st.session_state.subjects=sorted(set(fix_subject(s) for s in d["subjects"]))
-        if isinstance(d.get("circuits"),dict) and d["circuits"]: st.session_state.circuits=d["circuits"]
-        for key in ["marks_long","fees_detail","atp","circuit_schools"]:
-            if d.get(key): st.session_state[key]=pd.DataFrame(d[key]).fillna("")
-        for v in st.session_state.users_db.values():
-            if v.get("allocations"): v["allocations"]=[clean_allocation(a) for a in v["allocations"]]
-            if v.get("advisor_subjects"): v["advisor_subjects"]=[fix_subject(s) for s in v["advisor_subjects"]]
-            if v.get("learner_subjects"): v["learner_subjects"]=[fix_subject(s) for s in v["learner_subjects"]]
-        if secret("ADMIN_PASS") and "admin" in st.session_state.users_db:
-            st.session_state.users_db["admin"]["pass_hash"]=hash_pw(secret("ADMIN_PASS"))
+        g=fetch_row("main_global")
+        if g is None:
+            old=fetch_row("main")
+            if old:
+                apply_global(old); apply_term(old); st.session_state.migrated_old=True
+            st.session_state.loaded_term_key=st.session_state.term_key; return
+        apply_global(g); load_term(st.session_state.term_key)
+    except Exception as e: st.session_state.db_error=str(e)[:200]
+def load_term(term_key):
+    st.session_state.loaded_term_key=term_key
+    if not supabase: return
+    try:
+        d=fetch_row(term_key)
+        if d: apply_term(d)
+        elif st.session_state.get("migrated_old"): st.session_state.migrated_old=False
+        else: empty_term()
+    except Exception as e: st.session_state.db_error=str(e)[:200]
+def save_state():
+    if not supabase: return
+    try:
+        global_data=clean_json({"users_db":st.session_state.users_db,"announcement":st.session_state.announcement,
+            "subjects":st.session_state.subjects,"circuits":st.session_state.circuits,
+            "circuit_schools":df_records(st.session_state.circuit_schools)})
+        term_data=clean_json({"attendance":st.session_state.attendance,"tasks":encode_files(st.session_state.tasks),
+            "tools":encode_files(st.session_state.tools),"marks_long":df_records(st.session_state.marks_long),
+            "fees_detail":df_records(st.session_state.fees_detail),"atp":df_records(st.session_state.atp)})
+        supabase.table("schoolpro_state").upsert({"id":"main_global","data":global_data}).execute()
+        supabase.table("schoolpro_state").upsert({"id":st.session_state.loaded_term_key,"data":term_data}).execute()
+        st.session_state.db_error=""
     except Exception as e: st.session_state.db_error=str(e)[:200]
 st.markdown("""<style>
 .stApp{background:linear-gradient(135deg,#e3f2fd,#fff9c4 35%,#e8f5e9 65%,#fce4ec);background-attachment:fixed;color:#111111}
@@ -151,6 +185,14 @@ def make_user(pw,role,name,grade="",child="",klass="",school="",circuit="",alloc
     return {"pass_hash":hash_pw(pw),"role":role,"name":name,"grade":grade,"child":child,"class":klass,
     "school":school,"circuit":circuit,"allocations":allocations or [],"advisor_subjects":advisor_subjects or [],
     "phase":phase,"learner_subjects":learner_subjects or []}
+_now=sa_now(); _default_term="Term 1" if _now.month<=3 else "Term 2" if _now.month<=6 else "Term 3" if _now.month<=9 else "Term 4"
+for k,v in [("user",None),("login_time",0),("failed",0),("locked_until",0),("db_error",""),
+    ("announcement","Welcome to SchoolPro SA - Learn, Grow, Shine!"),("subjects",CAPS_SUBJECTS.copy()),
+    ("pending_alloc",[]),("sel_year",_now.year),("sel_term",_default_term),
+    ("circuits",{"eManzana Circuit":[SCHOOL,"Insika High","Lomshiyo High","Sibange Primary"]})]:
+    if k not in st.session_state: st.session_state[k]=v
+st.session_state.term_key=f"{st.session_state.sel_year}_{st.session_state.sel_term.replace(' ','')}"
+if "loaded_term_key" not in st.session_state: st.session_state.loaded_term_key=st.session_state.term_key
 if "users_db" not in st.session_state:
     st.session_state.users_db={
         "admin":make_user(secret("ADMIN_PASS") or "disabled-no-secret","Super Admin","OWNER - SchoolPro SA",school="All Schools",circuit="All Circuits"),
@@ -161,27 +203,21 @@ if "users_db" not in st.session_state:
         "principal1":make_user("1234","Principal","Mrs Nkosi",school=SCHOOL,circuit="eManzana Circuit"),
         "circuit1":make_user("1234","Circuit Manager","Mr Khoza",circuit="eManzana Circuit"),
         "advisor1":make_user("1234","Subject Advisor","Mrs Mabuza",circuit="eManzana Circuit",advisor_subjects=["Mathematics"],phase="FET Grade 10-12")}
-for k,v in [("user",None),("login_time",0),("failed",0),("locked_until",0),("db_error",""),
-    ("announcement","Welcome to SchoolPro SA - Learn, Grow, Shine!"),("attendance",[]),("tools",[]),
-    ("subjects",CAPS_SUBJECTS.copy()),("pending_alloc",[]),
-    ("circuits",{"eManzana Circuit":[SCHOOL,"Insika High","Lomshiyo High","Sibange Primary"]})]:
-    if k not in st.session_state: st.session_state[k]=v
-if "tasks" not in st.session_state:
-    st.session_state.tasks=[{"title":"Maths - Page 45","subject":"Mathematics","class":"Grade 10A","due":"Tomorrow","done_by":[],"school":SCHOOL,"pdf_name":None,"pdf_data":None}]
-if "marks_long" not in st.session_state:
-    st.session_state.marks_long=pd.DataFrame([{"Learner":"Thabo Mokoena","School":SCHOOL,"Class":"Grade 10A","Subject":"Mathematics","Assessment":"Test 1","Mark":36,"Total":50}])
-if "fees_detail" not in st.session_state:
-    st.session_state.fees_detail=pd.DataFrame([{"Learner":"Thabo Mokoena","School":SCHOOL,"Fee Type":"School Fees Term 3","Amount Due":500,"Amount Paid":0}])
-if "atp" not in st.session_state:
-    st.session_state.atp=pd.DataFrame([{"Teacher":"Mr Malambe","School":SCHOOL,"Grade":"Grade 10A","Subject":"Mathematics","Term":"Term 3","Week":"Week 5","Topic Planned":"Trigonometry","Topic Covered":"Started","Percent Complete":60,"Status":"IN PROGRESS","Date Updated":"2026-12-08","Challenge":"","Support Needed":""}])
 if "circuit_schools" not in st.session_state:
     st.session_state.circuit_schools=pd.DataFrame([{"School":SCHOOL,"Learners":542,"Maths Avg":62.4,"Overall Avg":64.1,"Pass Rate":78,"Attendance":94,"Tablets Used":32}])
+if "marks_long" not in st.session_state: empty_term()
 load_state()
 if isinstance(st.session_state.attendance,dict): st.session_state.attendance=[]
-for key in ["marks_long","fees_detail","atp","circuit_schools"]: st.session_state[key]=st.session_state[key].fillna("")
-if "School" not in st.session_state.marks_long.columns: st.session_state.marks_long["School"]=""
-st.session_state.marks_long["School"]=st.session_state.marks_long["School"].replace("",SCHOOL)
+for key,cols in [("marks_long",MARKS_COLS),("fees_detail",FEES_COLS),("atp",ATP_COLS)]:
+    st.session_state[key]=st.session_state[key].fillna("")
+    for c in cols:
+        if c not in st.session_state[key].columns: st.session_state[key][c]=""
+if len(st.session_state.marks_long):
+    st.session_state.marks_long["School"]=st.session_state.marks_long["School"].replace("",SCHOOL)
+    st.session_state.marks_long["Year"]=st.session_state.marks_long["Year"].replace("",st.session_state.sel_year)
+    st.session_state.marks_long["Term"]=st.session_state.marks_long["Term"].replace("",st.session_state.sel_term)
 SUBJECTS=sorted(set(fix_subject(s) for s in st.session_state.subjects)); CIRCUITS=st.session_state.circuits
+YEAR=st.session_state.sel_year; TERM=st.session_state.sel_term
 def learners_for(klass,school,subject=None):
     out=[]
     for v in st.session_state.users_db.values():
@@ -206,9 +242,7 @@ def people_df(schools,role_filter=None,subject=None):
         if role_filter and v["role"] not in role_filter: continue
         if subject and v["role"]=="Learner" and subject not in [fix_subject(s) for s in v.get("learner_subjects",[])]: continue
         if subject and v["role"]=="Teacher" and subject not in [fix_subject(a.split(" | ")[1]) for a in v.get("allocations",[]) if " | " in a]: continue
-        linked=""
-        if v["role"]=="Learner":
-            linked=", ".join(f"{x['Subject']}: {x['Teacher']}" for x in teachers_for_learner(v) if not subject or x["Subject"]==subject)
+        linked=", ".join(f"{x['Subject']}: {x['Teacher']}" for x in teachers_for_learner(v) if not subject or x["Subject"]==subject) if v["role"]=="Learner" else ""
         rows.append({"Name":v["name"],"Username":uname,"Role":v["role"],"School":v.get("school",""),
             "Circuit":v.get("circuit",""),"Class":v.get("grade","") or v.get("class",""),
             "Subjects / Allocation":", ".join(v.get("allocations",[]) or v.get("advisor_subjects",[]) or v.get("learner_subjects",[])),
@@ -232,15 +266,20 @@ def get_summary(df_in=None):
     pivot["Status"]=pivot["Average"].apply(lambda x:"PASS" if x>=50 else "AT RISK")
     return pivot.fillna(""),df
 def fees_with_balance(df):
-    out=df.copy(); out["Amount Due"]=pd.to_numeric(out["Amount Due"],errors="coerce").fillna(0)
+    out=df.copy()
+    if out.empty:
+        for c in FEES_COLS+["Balance","Status"]:
+            if c not in out.columns: out[c]=""
+        return out
+    out["Amount Due"]=pd.to_numeric(out["Amount Due"],errors="coerce").fillna(0)
     out["Amount Paid"]=pd.to_numeric(out["Amount Paid"],errors="coerce").fillna(0)
     out["Balance"]=out["Amount Due"]-out["Amount Paid"]
     out["Status"]=out["Balance"].apply(lambda x:"PAID" if x<=0 else "PARTIAL/UNPAID"); return out.fillna("")
 def hero(title,subtitle):
     st.markdown(f"<div class='hero'><h1>{html.escape(title)}</h1><p>{html.escape(subtitle)}</p><p>{html.escape(st.session_state.announcement)}</p></div>",unsafe_allow_html=True)
 def show_atp(df,title="📅 ATP Curriculum Coverage"):
-    st.markdown(f"### {title}")
-    if df.empty: st.info("No ATP updates yet."); return
+    st.markdown(f"### {title} - {YEAR} {TERM}")
+    if df.empty: st.info("No ATP updates this term."); return
     df=df.copy(); df["Percent Complete"]=pd.to_numeric(df["Percent Complete"],errors="coerce").fillna(0)
     a,b,c=st.columns(3); a.metric("ATP Average",f"{df['Percent Complete'].mean():.0f}%")
     b.metric("Completed",int((df["Status"]=="COMPLETED").sum())); c.metric("Behind",int((df["Status"]=="BEHIND").sum()))
@@ -254,13 +293,23 @@ def register_pdf(school,klass,reg_date,reg_time,teacher,reg):
     ab=int((reg["Status"]=="ABSENT").sum()) if len(reg) else 0
     la=int((reg["Status"]=="LATE").sum()) if len(reg) else 0
     rows=[[r["Learner"],r["Status"],r["Time In"],r["Reason"]] for _,r in reg.iterrows()]
-    return make_pdf(f"Attendance Register - {klass}",f"{school} | Date: {reg_date} | Time: {reg_time} | Teacher: {teacher} | Present {p} Absent {ab} Late {la} Total {len(reg)}",
+    return make_pdf(f"Attendance Register - {klass}",f"{school} | {YEAR} {TERM} | Date: {reg_date} | Time: {reg_time} | Teacher: {teacher} | Present {p} Absent {ab} Late {la} Total {len(reg)}",
         ["Learner","Status","Time In","Reason"],rows,"Official SchoolPro SA Attendance Register")
+# Sidebar term selector always visible
+st.sidebar.markdown("### 📆 Year / Term Board")
+new_year=st.sidebar.selectbox("Year",[2026,2027,2028,2029],index=[2026,2027,2028,2029].index(st.session_state.sel_year) if st.session_state.sel_year in [2026,2027,2028,2029] else 1)
+new_term=st.sidebar.selectbox("Term",["Term 1","Term 2","Term 3","Term 4"],index=["Term 1","Term 2","Term 3","Term 4"].index(st.session_state.sel_term))
+new_key=f"{new_year}_{new_term.replace(' ','')}"
+if new_key!=st.session_state.loaded_term_key:
+    save_state()
+    st.session_state.sel_year=new_year; st.session_state.sel_term=new_term; st.session_state.term_key=new_key
+    load_term(new_key); st.rerun()
+st.sidebar.success(f"Board: {YEAR} {TERM}")
 if st.session_state.user and time.time()-st.session_state.login_time>1800:
     st.session_state.user=None; st.warning("Session expired.")
 if not st.session_state.user:
-    hero("🏫 SchoolPro SA 🌟","Tablet Edition | Marks | Attendance | ATP | Fees | Reports")
-    if supabase and not st.session_state.db_error: st.success("🟢 DATABASE CONNECTED")
+    hero("🏫 SchoolPro SA 🌟",f"{YEAR} {TERM} | Marks | Attendance | ATP | Fees | Reports")
+    if supabase and not st.session_state.db_error: st.success(f"🟢 DATABASE CONNECTED - {st.session_state.loaded_term_key}")
     elif st.session_state.db_error: st.error("DB Error: "+st.session_state.db_error)
     else: st.warning("🟡 DEMO MODE")
     _,mid,_=st.columns([1,2,1])
@@ -292,15 +341,13 @@ if supabase and not st.session_state.db_error: st.sidebar.success("🟢 DATABASE
 elif st.session_state.db_error: st.sidebar.error("DB Error: "+st.session_state.db_error)
 else: st.sidebar.warning("🟡 DEMO MODE")
 if st.sidebar.button("Log Out"): save_state(); st.session_state.user=None; st.rerun()
-df_marks,df_long=get_summary(); fees_df=fees_with_balance(st.session_state.fees_detail); circuit_df=st.session_state.circuit_schools.copy()
-for col in ["Learners","Maths Avg","Overall Avg","Pass Rate","Attendance"]:
-    if col in circuit_df: circuit_df[col]=pd.to_numeric(circuit_df[col],errors="coerce").fillna(0)
-hero(f"Welcome, {user['name']}! 👋",f"{role} | {user.get('school') or user.get('circuit','')}")
+df_marks,df_long=get_summary(); fees_df=fees_with_balance(st.session_state.fees_detail)
+hero(f"Welcome, {user['name']}! 👋",f"{role} | {YEAR} {TERM} | {user.get('school') or user.get('circuit','')}")
 
 if role=="Super Admin":
-    st.markdown("## 👑 Owner Control"); users=st.session_state.users_db
+    st.markdown(f"## 👑 Owner Control - {YEAR} {TERM}"); users=st.session_state.users_db
     a,b,c,d=st.columns(4); a.metric("Users",len(users)); b.metric("Circuits",len(CIRCUITS))
-    c.metric("Schools",sum(len(v) for v in CIRCUITS.values())); d.metric("Subjects",len(SUBJECTS))
+    c.metric("Marks This Term",len(df_long)); d.metric("Attendance This Term",len(st.session_state.attendance))
     new_ann=st.text_input("Announcement",value=st.session_state.announcement,max_chars=120)
     if st.button("UPDATE ANNOUNCEMENT 📢"): st.session_state.announcement=new_ann.strip(); save_state(); st.success("Updated")
     st.markdown("### 🗺️ Circuits & Schools - Bulk")
@@ -359,9 +406,8 @@ if role=="Super Admin":
                 alloc=st.session_state.pending_alloc.copy() if nr=="Teacher" else []
                 klass=", ".join(sorted({x.split(" | ")[0] for x in alloc}))
                 users[nu]=make_user(npw,nr,nn,ng.strip(),nc,klass,reg_school,reg_circuit,alloc,adv_subs,adv_phase,learner_subs)
-                st.session_state.pending_alloc=[]; save_state(); st.success(f"Added {nn} - all roles updated automatically")
-    st.markdown("### 👥 All Users - Live")
-    st.dataframe(people_df(None),use_container_width=True,hide_index=True)
+                st.session_state.pending_alloc=[]; save_state(); st.success(f"Added {nn}")
+    st.markdown("### 👥 All Users - Live"); st.dataframe(people_df(None),use_container_width=True,hide_index=True)
     st.markdown("### ✏️ Edit Learner Subjects")
     learners_db={k:v for k,v in users.items() if v["role"]=="Learner"}
     if learners_db:
@@ -392,7 +438,7 @@ if role=="Super Admin":
     with b:
         cu=st.selectbox("Reset PIN For",[""]+list(users.keys())); cp=st.text_input("New PIN",type="password")
         if st.button("RESET PIN 🔑") and cu and len(cp)>=4: users[cu]["pass_hash"]=hash_pw(cp); save_state(); st.success("PIN reset")
-    st.dataframe(df_long,use_container_width=True,hide_index=True)
+    st.markdown(f"### 📋 Marks - {YEAR} {TERM} Only"); st.dataframe(df_long,use_container_width=True,hide_index=True)
     show_atp(st.session_state.atp); st.dataframe(fees_df,use_container_width=True,hide_index=True)
 
 elif role=="Teacher":
@@ -401,7 +447,7 @@ elif role=="Teacher":
     my_subjects=sorted({fix_subject(x.split(" | ")[1]) for x in alloc if " | " in x}) or SUBJECTS
     def subjects_in_class(klass):
         return sorted({fix_subject(x.split(" | ")[1]) for x in alloc if norm_class(x.split(" | ")[0])==norm_class(klass)}) or my_subjects
-    st.info(f"🏫 {my_school} | 📚 "+(", ".join(alloc) if alloc else "Not allocated"))
+    st.info(f"🏫 {my_school} | {YEAR} {TERM} | 📚 "+(", ".join(alloc) if alloc else "Not allocated"))
     st.markdown("## ✅ Attendance Register")
     now=sa_now(); a,b,c=st.columns(3); att_date=a.date_input("Register Date",value=now.date())
     att_class=b.selectbox("Register Class",my_classes,key="att_class"); att_time=c.text_input("Time Marked",value=now.strftime("%H:%M"))
@@ -415,13 +461,13 @@ elif role=="Teacher":
     if st.button("SAVE REGISTER 💾") and len(reg):
         st.session_state.attendance=[r for r in st.session_state.attendance if not (r.get("Date")==str(att_date) and norm_class(r.get("Class"))==norm_class(att_class) and r.get("School")==my_school)]
         for _,r in reg.iterrows():
-            st.session_state.attendance.append({"Date":str(att_date),"Time Marked":att_time,"Class":att_class,"Teacher":user["name"],
+            st.session_state.attendance.append({"Year":YEAR,"Term":TERM,"Date":str(att_date),"Time Marked":att_time,"Class":att_class,"Teacher":user["name"],
             "School":my_school,"Circuit":user.get("circuit",""),"Learner":str(r["Learner"]),"Status":str(r["Status"]),"Time In":str(r["Time In"]),"Reason":str(r["Reason"])})
         save_state(); st.rerun()
     a,b=st.columns(2)
     a.download_button("🖨️ PRINT PDF REGISTER",register_pdf(my_school,att_class,att_date,att_time,user["name"],reg),f"Register_{att_class}_{att_date}.pdf","application/pdf")
     b.download_button("⬇️ CSV REGISTER",reg.to_csv(index=False).encode(),f"Register_{att_class}_{att_date}.csv","text/csv")
-    st.markdown("## 📚 Capture Marks - Specific Grade + Subject")
+    st.markdown(f"## 📚 Capture Marks - {YEAR} {TERM}")
     a,b,c,d=st.columns(4); klass=a.selectbox("Class",my_classes,key="marks_class")
     subject=b.selectbox("Subject",subjects_in_class(klass),key=f"marks_subject_{norm_class(klass)}")
     assessment=c.selectbox("Assessment",["Test 1","Test 2","Assignment 1","Assignment 2","Exam"]); total=d.number_input("Out of",10,100,50,5)
@@ -435,7 +481,7 @@ elif role=="Teacher":
         oldm=existing[existing["Learner"]==learner] if not existing.empty else pd.DataFrame()
         rows.append({"Learner":learner,"Mark":int(oldm.iloc[0]["Mark"]) if len(oldm) else 0})
     edited=st.data_editor(pd.DataFrame(rows,columns=["Learner","Mark"]),use_container_width=True,hide_index=True,height=320,
-        key=f"marks_editor_{norm_class(klass)}_{subject}_{assessment}",
+        key=f"marks_editor_{YEAR}_{TERM}_{norm_class(klass)}_{subject}_{assessment}",
         column_config={"Learner":st.column_config.TextColumn(disabled=True),"Mark":st.column_config.NumberColumn(min_value=0,max_value=int(total))})
     if len(edited):
         edited["Mark"]=pd.to_numeric(edited["Mark"],errors="coerce").fillna(0)
@@ -445,13 +491,13 @@ elif role=="Teacher":
     if st.button("SAVE MARKS 💾") and len(edited):
         df=st.session_state.marks_long.copy()
         keep=~((df["School"]==my_school)&(df["Class"].apply(norm_class)==norm_class(klass))&
-               (df["Subject"].apply(fix_subject)==subject)&(df["Assessment"]==assessment))
+               (df["Subject"].apply(fix_subject)==subject)&(df["Assessment"]==assessment)) if len(df) else []
         add=pd.DataFrame([{"Learner":r["Learner"],"School":my_school,"Class":klass,"Subject":subject,"Assessment":assessment,
-            "Mark":max(0,min(int(r["Mark"]),int(total))),"Total":int(total)} for _,r in edited.iterrows()])
-        st.session_state.marks_long=pd.concat([df[keep],add],ignore_index=True).fillna(""); save_state(); st.rerun()
+            "Mark":max(0,min(int(r["Mark"]),int(total))),"Total":int(total),"Year":YEAR,"Term":TERM} for _,r in edited.iterrows()])
+        st.session_state.marks_long=pd.concat([df[keep] if len(df) else df,add],ignore_index=True).fillna(""); save_state(); st.rerun()
     my_marks=df_long[(df_long["School"]==my_school)&(df_long["Subject"].isin(my_subjects))&
         (df_long["Class"].apply(norm_class).isin([norm_class(c) for c in my_classes]))] if not df_long.empty else df_long
-    st.markdown("#### 📋 My Captured Marks Only"); st.dataframe(my_marks,use_container_width=True,hide_index=True)
+    st.markdown(f"#### 📋 My Marks - {YEAR} {TERM} Only"); st.dataframe(my_marks,use_container_width=True,hide_index=True)
     st.markdown("### 🧰 My Tools - Specific Grade + Subject")
     a,b,c=st.columns(3); tool_class=a.selectbox("Tool Class",my_classes,key="tool_class")
     tool_subject=b.selectbox("Tool Subject",subjects_in_class(tool_class),key=f"tool_subject_{norm_class(tool_class)}")
@@ -460,15 +506,14 @@ elif role=="Teacher":
     if st.button("ADD TOOL 🧰") and ttitle.strip():
         if tfile and tfile.size>5*1024*1024: st.error("File too big")
         else:
-            st.session_state.tools.append({"teacher":user["name"],"school":my_school,"type":ttype,"subject":tool_subject,"class":tool_class,
+            st.session_state.tools.append({"year":YEAR,"term":TERM,"teacher":user["name"],"school":my_school,"type":ttype,"subject":tool_subject,"class":tool_class,
             "title":ttitle.strip(),"file_name":tfile.name if tfile else None,"file_data":tfile.read() if tfile else None}); save_state(); st.rerun()
     for i,t in enumerate([x for x in st.session_state.tools if x["teacher"]==user["name"]]):
         st.write(f"🧰 {t['type']} | {t['class']} | {t['subject']} | {t['title']}")
         if t.get("file_data"): st.download_button("⬇️ Download",t["file_data"],t["file_name"],key=f"tool_{i}")
-    st.markdown("### 📅 ATP - New Topic")
-    a,b,c=st.columns(3); atp_grade=a.selectbox("ATP Grade / Class",my_classes,key="atp_class")
+    st.markdown(f"### 📅 ATP - New Topic ({YEAR} {TERM})")
+    a,b=st.columns(2); atp_grade=a.selectbox("ATP Grade / Class",my_classes,key="atp_class")
     atp_subject=b.selectbox("ATP Subject",subjects_in_class(atp_grade),key=f"atp_subject_{norm_class(atp_grade)}")
-    atp_term=c.selectbox("Term",["Term 1","Term 2","Term 3","Term 4"],index=2,key="atp_term")
     a,b,c=st.columns(3); atp_week=a.selectbox("Week",[f"Week {i}" for i in range(1,11)],index=4,key="atp_week")
     atp_percent=b.slider("Percent Complete %",0,100,0,10,key="atp_percent")
     atp_status=c.selectbox("Status",["NOT STARTED","IN PROGRESS","COMPLETED","BEHIND"],key="atp_status")
@@ -481,13 +526,13 @@ elif role=="Teacher":
         elif atp_status=="BEHIND" and not challenge.strip(): st.error("Enter challenge.")
         else:
             st.session_state.atp=pd.concat([st.session_state.atp,pd.DataFrame([{"Teacher":user["name"],"School":my_school,
-            "Grade":atp_grade,"Subject":atp_subject,"Term":atp_term,"Week":atp_week,"Topic Planned":planned.strip(),
+            "Grade":atp_grade,"Subject":atp_subject,"Term":TERM,"Week":atp_week,"Topic Planned":planned.strip(),
             "Topic Covered":covered.strip(),"Percent Complete":atp_percent,"Status":atp_status,
-            "Date Updated":str(sa_now().date()),"Challenge":challenge.strip(),"Support Needed":support.strip()}])],ignore_index=True).fillna("")
+            "Date Updated":str(sa_now().date()),"Challenge":challenge.strip(),"Support Needed":support.strip(),"Year":YEAR}])],ignore_index=True).fillna("")
             save_state(); st.rerun()
     st.markdown("### 🔄 Update ATP As Time Passes")
     my_atp=st.session_state.atp[st.session_state.atp["Teacher"]==user["name"]].copy()
-    if my_atp.empty: st.info("No ATP topics yet.")
+    if my_atp.empty: st.info("No ATP topics this term.")
     else:
         labels={int(i):f"{r['Grade']} | {r['Subject']} | {r['Term']} {r['Week']} | {r['Topic Planned']} | {r['Percent Complete']}% {r['Status']}" for i,r in my_atp.iterrows()}
         sel_idx=st.selectbox("Select ATP Topic",list(labels.keys()),format_func=lambda i:labels[i],key="atp_update_select")
@@ -510,7 +555,7 @@ elif role=="Teacher":
         if b.button("🗑️ DELETE THIS ATP TOPIC"):
             st.session_state.atp=st.session_state.atp.drop(index=sel_idx).reset_index(drop=True); save_state(); st.rerun()
     show_atp(st.session_state.atp[st.session_state.atp["Teacher"]==user["name"]],"My ATP")
-    st.markdown("### ➕ Give Task - Specific Grade + Subject Only")
+    st.markdown(f"### ➕ Give Task - {YEAR} {TERM}, Specific Grade + Subject")
     a,b,c=st.columns(3); task_class=a.selectbox("Task Grade / Class",my_classes,key="task_class")
     task_subject=b.selectbox("Task Subject",subjects_in_class(task_class),key=f"task_subject_{norm_class(task_class)}")
     task_due=c.selectbox("Due",["Today","Tomorrow","Friday","Next Monday"],key="task_due")
@@ -521,7 +566,7 @@ elif role=="Teacher":
         if not task_title.strip(): st.error("Enter task title.")
         elif task_pdf and task_pdf.size>5*1024*1024: st.error("PDF too big")
         else:
-            st.session_state.tasks.append({"title":task_title.strip(),"subject":task_subject,"class":task_class,
+            st.session_state.tasks.append({"year":YEAR,"term":TERM,"title":task_title.strip(),"subject":task_subject,"class":task_class,
             "teacher":user["name"],"due":task_due,"done_by":[],"school":my_school,
             "pdf_name":task_pdf.name if task_pdf else None,"pdf_data":task_pdf.read() if task_pdf else None})
             save_state(); st.rerun()
@@ -537,7 +582,7 @@ elif role in ("Learner","Parent"):
     summary,_=get_summary(child_marks); mine=summary[summary["Learner"]==child] if len(summary) else summary
     avg=float(mine.iloc[0]["Average"]) if len(mine) else 0; level=int(mine.iloc[0]["Level"]) if len(mine) else 1
     status=str(mine.iloc[0]["Status"]) if len(mine) else "NO MARKS YET"
-    st.markdown(f"## Progress: {html.escape(child)} | {html.escape(child_rec.get('grade',''))}")
+    st.markdown(f"## Progress: {html.escape(child)} | {html.escape(child_rec.get('grade',''))} | {YEAR} {TERM}")
     a,b,c=st.columns(3); a.metric("Average",f"{avg}%"); b.metric("Grade",f"Level {level}"); c.metric("Status",status)
     st.markdown("### 📚 My Subjects & My Teachers")
     if child_subs: st.success(", ".join(child_subs))
@@ -545,34 +590,36 @@ elif role in ("Learner","Parent"):
     if linked: st.dataframe(pd.DataFrame(linked),use_container_width=True,hide_index=True)
     st.dataframe(child_marks,use_container_width=True,hide_index=True)
     my_att=[r for r in st.session_state.attendance if r.get("Learner")==child and r.get("School")==my_school]
-    st.markdown("### ✅ Attendance")
+    st.markdown(f"### ✅ Attendance - {YEAR} {TERM}")
     if my_att: st.dataframe(pd.DataFrame(my_att).fillna("").sort_values("Date",ascending=False),use_container_width=True,hide_index=True)
-    st.markdown("### 📝 Tasks - My Class + Subjects Only")
+    else: st.info("No attendance this term.")
+    st.markdown(f"### 📝 Tasks - {YEAR} {TERM}, My Class + Subjects")
     my_tasks=[t for t in st.session_state.tasks if t.get("school",my_school)==my_school
               and norm_class(t.get("class",""))==norm_class(child_rec.get("grade","")) and fix_subject(t["subject"]) in child_subs]
-    if not my_tasks: st.info("No tasks yet.")
+    if not my_tasks: st.info("No tasks this term.")
     for i,task in enumerate(my_tasks):
         done=child in task.get("done_by",[])
         st.write(f"{'✅ DONE' if done else '⏳ NOT DONE'} - {task.get('class','')} - {task['subject']} - {task['title']} - Due {task['due']}")
         if task.get("pdf_data"): st.download_button("📄 PDF",task["pdf_data"],task["pdf_name"],"application/pdf",key=f"pdf_{role}_{i}")
         if role=="Learner" and not done and st.button(f"Mark DONE - {task['title']}",key=f"done_{i}"):
             task.setdefault("done_by",[]).append(child); save_state(); st.rerun()
-    my_fees=fees_df[(fees_df["Learner"]==child)&(fees_df["School"]==my_school)]; st.markdown("### 💰 Fees")
-    if len(my_fees): st.dataframe(my_fees,use_container_width=True,hide_index=True); st.info(f"Balance: R{my_fees['Balance'].sum():,.0f}")
-    pdf=make_pdf(f"Report Card - {child}",f"{my_school} | {child_rec.get('grade','')} | {', '.join(child_subs)}",
+    my_fees=fees_df[(fees_df["Learner"]==child)&(fees_df["School"]==my_school)] if len(fees_df) else fees_df
+    st.markdown(f"### 💰 Fees - {YEAR} {TERM}")
+    if len(my_fees): st.dataframe(my_fees,use_container_width=True,hide_index=True); st.info(f"Balance: R{pd.to_numeric(my_fees['Balance'],errors='coerce').fillna(0).sum():,.0f}")
+    pdf=make_pdf(f"Report Card - {child}",f"{my_school} | {YEAR} {TERM} | {child_rec.get('grade','')} | {', '.join(child_subs)}",
         ["Learner","Average %","Level","Status"],[[child,avg,level,status]],"Official SchoolPro SA Report")
-    st.download_button("⬇️ PDF REPORT",pdf,f"{child}_Report.pdf","application/pdf")
+    st.download_button("⬇️ PDF REPORT",pdf,f"{child}_{YEAR}_{TERM}_Report.pdf","application/pdf")
 
 elif role=="Principal":
-    my_school=user.get("school",SCHOOL); school_fees=fees_df[fees_df["School"]==my_school]
+    my_school=user.get("school",SCHOOL); school_fees=fees_df[fees_df["School"]==my_school] if len(fees_df) else fees_df
     school_marks=df_long[df_long["School"]==my_school] if not df_long.empty else df_long
     school_summary,_=get_summary(school_marks); school_people=people_df([my_school])
     a,b,c,d=st.columns(4); a.metric("Learners Registered",int((school_people["Role"]=="Learner").sum()) if len(school_people) else 0)
     b.metric("Teachers",int((school_people["Role"]=="Teacher").sum()) if len(school_people) else 0)
-    c.metric("School Average",f"{school_summary['Average'].mean():.1f}%" if len(school_summary) else "0%")
-    d.metric("Fees Owed",f"R{school_fees['Balance'].sum():,.0f}")
+    c.metric(f"Average {TERM}",f"{school_summary['Average'].mean():.1f}%" if len(school_summary) else "0%")
+    d.metric("Fees Owed",f"R{pd.to_numeric(school_fees['Balance'],errors='coerce').fillna(0).sum():,.0f}" if len(school_fees) else "R0")
     st.markdown("### 👥 My School People - Live"); st.dataframe(school_people,use_container_width=True,hide_index=True)
-    st.dataframe(school_summary,use_container_width=True,hide_index=True); st.dataframe(school_marks,use_container_width=True,hide_index=True)
+    st.markdown(f"### 📋 Marks - {YEAR} {TERM}"); st.dataframe(school_marks,use_container_width=True,hide_index=True)
     st.markdown("### ✅ Attendance Registers")
     if st.session_state.attendance:
         adf=pd.DataFrame(st.session_state.attendance).fillna(""); adf=adf[adf["School"]==my_school]
@@ -583,85 +630,71 @@ elif role=="Principal":
             st.download_button("🖨️ PRINT PDF REGISTER",register_pdf(my_school,sel_class,sel_date,view.iloc[0]["Time Marked"],view.iloc[0]["Teacher"],view),
                 f"Register_{sel_class}_{sel_date}.pdf","application/pdf")
     show_atp(st.session_state.atp[st.session_state.atp["School"]==my_school])
-    st.markdown(f"### 💰 Fees - {html.escape(my_school)}")
-    edited=st.data_editor(school_fees[["Learner","School","Fee Type","Amount Due","Amount Paid"]],
-        use_container_width=True,hide_index=True,num_rows="dynamic",key="fees_editor").fillna("")
+    st.markdown(f"### 💰 Fees - {html.escape(my_school)} - {YEAR} {TERM}")
+    fee_edit=school_fees[["Learner","School","Fee Type","Amount Due","Amount Paid"]] if len(school_fees) else pd.DataFrame(columns=["Learner","School","Fee Type","Amount Due","Amount Paid"])
+    edited=st.data_editor(fee_edit,use_container_width=True,hide_index=True,num_rows="dynamic",key="fees_editor").fillna("")
     if st.button("SAVE FEES 💾"):
         edited["Amount Due"]=pd.to_numeric(edited["Amount Due"],errors="coerce").fillna(0).clip(lower=0)
-        edited["Amount Paid"]=pd.to_numeric(edited["Amount Paid"],errors="coerce").fillna(0).clip(lower=0); edited["School"]=my_school
-        other=st.session_state.fees_detail[st.session_state.fees_detail["School"]!=my_school]
+        edited["Amount Paid"]=pd.to_numeric(edited["Amount Paid"],errors="coerce").fillna(0).clip(lower=0)
+        edited["School"]=my_school; edited["Year"]=YEAR; edited["Term"]=TERM
+        other=st.session_state.fees_detail[st.session_state.fees_detail["School"]!=my_school] if len(st.session_state.fees_detail) else st.session_state.fees_detail
         st.session_state.fees_detail=pd.concat([other,edited],ignore_index=True).fillna(""); save_state(); st.rerun()
     rows=[[r["Learner"],r["Average"],r["Level"],r["Status"]] for _,r in school_summary.iterrows()]
-    pdf=make_pdf(f"{my_school} Report",f"Principal: {user['name']}",["Learner","Average %","Level","Status"],rows,"Official SchoolPro SA Report")
-    st.download_button("⬇️ OFFICIAL PDF",pdf,"Official_Report.pdf","application/pdf")
+    pdf=make_pdf(f"{my_school} Report",f"Principal: {user['name']} | {YEAR} {TERM}",["Learner","Average %","Level","Status"],rows,"Official SchoolPro SA Report")
+    st.download_button("⬇️ OFFICIAL PDF",pdf,f"Official_{YEAR}_{TERM}_Report.pdf","application/pdf")
 
 elif role=="Circuit Manager":
     my_circuit=user.get("circuit",""); my_schools=CIRCUITS.get(my_circuit,[])
-    st.info(f"🗺️ {my_circuit} | Schools: {', '.join(my_schools)} | 🔒 Fees private")
+    st.info(f"🗺️ {my_circuit} | {YEAR} {TERM} | Schools: {', '.join(my_schools)} | 🔒 Fees private")
     people=people_df(my_schools)
     circuit_marks=df_long[df_long["School"].isin(my_schools)] if not df_long.empty else df_long
     def count_role(r): return int((people["Role"]==r).sum()) if len(people) else 0
-    a,b,c,d=st.columns(4); a.metric("Schools",len(my_schools)); b.metric("Learners Registered",count_role("Learner"))
+    a,b,c,d=st.columns(4); a.metric("Schools",len(my_schools)); b.metric("Learners",count_role("Learner"))
     c.metric("Teachers",count_role("Teacher")); d.metric("Principals",count_role("Principal"))
-    a,b,c=st.columns(3); a.metric("Marks Average",f"{circuit_marks['Percent'].mean():.1f}%" if len(circuit_marks) else "0%")
-    b.metric("Parents",count_role("Parent")); c.metric("Subject Advisors in Circuit",
-        sum(1 for v in st.session_state.users_db.values() if v["role"]=="Subject Advisor" and v.get("circuit")==my_circuit))
-    st.markdown("### 🏫 Schools Summary - Live From Registrations")
+    a,b,c=st.columns(3); a.metric(f"Marks Average {TERM}",f"{circuit_marks['Percent'].mean():.1f}%" if len(circuit_marks) else "0%")
+    b.metric("Attendance Records",sum(1 for r in st.session_state.attendance if r.get("School") in my_schools))
+    c.metric("Advisors",sum(1 for v in st.session_state.users_db.values() if v["role"]=="Subject Advisor" and v.get("circuit")==my_circuit))
     summary_rows=[]
     for school in my_schools:
         sp=people[people["School"]==school] if len(people) else pd.DataFrame()
         sm=circuit_marks[circuit_marks["School"]==school] if len(circuit_marks) else pd.DataFrame()
-        summary_rows.append({"School":school,
-            "Learners":int((sp["Role"]=="Learner").sum()) if len(sp) else 0,
+        summary_rows.append({"School":school,"Learners":int((sp["Role"]=="Learner").sum()) if len(sp) else 0,
             "Teachers":int((sp["Role"]=="Teacher").sum()) if len(sp) else 0,
             "Principal":", ".join(sp[sp["Role"]=="Principal"]["Name"]) if len(sp) else "",
             "Marks Average %":round(sm["Percent"].mean(),1) if len(sm) else 0})
-    st.dataframe(pd.DataFrame(summary_rows),use_container_width=True,hide_index=True)
-    st.markdown("### 🔎 Filter Circuit People")
-    a,b,c=st.columns(3)
-    f_school=a.selectbox("School",["All Schools"]+my_schools,key="cm_school")
+    st.markdown("### 🏫 Schools Summary - Live"); st.dataframe(pd.DataFrame(summary_rows),use_container_width=True,hide_index=True)
+    a,b,c=st.columns(3); f_school=a.selectbox("School",["All Schools"]+my_schools,key="cm_school")
     f_role=b.selectbox("Role",["All Roles","Learner","Teacher","Principal","Parent"],key="cm_role")
     f_subject=c.selectbox("Subject",["All Subjects"]+SUBJECTS,key="cm_subject")
-    view=people.copy()
+    view=people_df(my_schools,None if f_role=="All Roles" else [f_role],None if f_subject=="All Subjects" else f_subject)
     if f_school!="All Schools" and len(view): view=view[view["School"]==f_school]
-    if f_role!="All Roles" and len(view): view=view[view["Role"]==f_role]
-    if f_subject!="All Subjects":
-        view=people_df(my_schools,None if f_role=="All Roles" else [f_role],f_subject)
-        if f_school!="All Schools" and len(view): view=view[view["School"]==f_school]
-    st.markdown(f"### 👥 People ({len(view)}) - Updates Automatically")
-    if view.empty: st.warning("No people match. Check school is in circuit list and subject is ticked/allocated.")
-    else: st.dataframe(view,use_container_width=True,hide_index=True)
-    st.markdown("### 📋 Marks - My Circuit Only"); st.dataframe(circuit_marks,use_container_width=True,hide_index=True)
+    st.markdown(f"### 👥 People ({len(view)})"); st.dataframe(view,use_container_width=True,hide_index=True)
+    st.markdown(f"### 📋 Marks - {YEAR} {TERM}"); st.dataframe(circuit_marks,use_container_width=True,hide_index=True)
     if st.session_state.attendance:
         adf=pd.DataFrame(st.session_state.attendance).fillna(""); adf=adf[adf["School"].isin(my_schools)]
-        st.markdown("### ✅ Attendance - My Circuit"); st.dataframe(adf.sort_values("Date",ascending=False),use_container_width=True,hide_index=True)
+        st.dataframe(adf.sort_values("Date",ascending=False),use_container_width=True,hide_index=True)
     show_atp(st.session_state.atp[st.session_state.atp["School"].isin(my_schools)],f"📅 ATP - {my_circuit}")
 
 elif role=="Subject Advisor":
     my_circuit=user.get("circuit",""); my_schools=CIRCUITS.get(my_circuit,[])
     my_subs=[fix_subject(s) for s in (user.get("advisor_subjects") or SUBJECTS)]
-    st.info(f"🗺️ {my_circuit} | {user.get('phase','')} | Schools: {', '.join(my_schools)}")
+    st.info(f"🗺️ {my_circuit} | {YEAR} {TERM} | {user.get('phase','')} | Schools: {', '.join(my_schools)}")
     subj=st.selectbox("Subject",my_subs)
-    learners_df=people_df(my_schools,["Learner"],subj)
-    teachers_df=people_df(my_schools,["Teacher"],subj)
+    learners_df=people_df(my_schools,["Learner"],subj); teachers_df=people_df(my_schools,["Teacher"],subj)
     sub_marks=df_long[(df_long["Subject"]==subj)&(df_long["School"].isin(my_schools))] if not df_long.empty else pd.DataFrame()
     a,b,c=st.columns(3); a.metric("Learners Taking Subject",len(learners_df))
     b.metric("Teachers Teaching Subject",len(teachers_df))
-    c.metric("Marks Average",f"{sub_marks['Percent'].mean():.1f}%" if len(sub_marks) else "No marks")
+    c.metric(f"Marks Average {TERM}",f"{sub_marks['Percent'].mean():.1f}%" if len(sub_marks) else "No marks")
     st.markdown(f"### 👩‍🎓 Learners Taking {subj} - Live")
     if learners_df.empty:
-        st.warning(f"No learners found. Check learner ticked {subj} and school is in circuit schools above.")
-        st.markdown("#### 🔎 Debug: All Learners")
+        st.warning(f"No learners found. Check learner ticked {subj} and school is in circuit.")
         st.dataframe(people_df(None,["Learner"]),use_container_width=True,hide_index=True)
     else:
-        st.dataframe(learners_df,use_container_width=True,hide_index=True)
-        st.bar_chart(learners_df.groupby("School").size())
-    st.markdown(f"### 👨‍🏫 Teachers Teaching {subj} - Live")
-    if teachers_df.empty: st.warning("No teacher allocated this subject in your circuit schools.")
-    else: st.dataframe(teachers_df,use_container_width=True,hide_index=True)
-    st.markdown(f"### 📋 {subj} Marks")
+        st.dataframe(learners_df,use_container_width=True,hide_index=True); st.bar_chart(learners_df.groupby("School").size())
+    st.markdown(f"### 👨‍🏫 Teachers Teaching {subj} - Live"); st.dataframe(teachers_df,use_container_width=True,hide_index=True)
+    st.markdown(f"### 📋 {subj} Marks - {YEAR} {TERM}")
     if len(sub_marks): st.dataframe(sub_marks,use_container_width=True,hide_index=True)
-    else: st.info("Learners/teachers above are live, marks not captured yet.")
+    else: st.info("No marks captured this term yet.")
     show_atp(st.session_state.atp[(st.session_state.atp["Subject"].apply(fix_subject)==subj)&
         (st.session_state.atp["School"].isin(my_schools))],f"📅 {subj} ATP")
 
