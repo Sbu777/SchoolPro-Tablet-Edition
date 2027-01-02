@@ -28,6 +28,7 @@ if secret("LICENCE_ACTIVE","True").lower()!="true":
 CAPS_SUBJECTS=["Siswati HL","English HL","English FAL","Afrikaans FAL","IsiZulu HL","IsiZulu FAL","Sepedi HL","Sesotho HL","Setswana HL","Xitsonga HL","Tshivenda HL","IsiXhosa HL","Mathematics","Mathematical Literacy","Technical Mathematics","Life Orientation","Physical Sciences","Life Sciences","Agricultural Sciences","Accounting","Business Studies","Economics","Geography","History","Tourism","Consumer Studies","CAT","Information Technology","Engineering Graphics and Design","Visual Arts","Dramatic Arts","Music","Religion Studies","Technical Sciences","Civil Technology","Electrical Technology","Mechanical Technology","Natural Sciences","Social Sciences","Technology","Creative Arts","EMS","Life Skills"]
 JUNIOR_ONLY=["Natural Sciences","Social Sciences","Technology","Creative Arts","EMS","Life Skills"]
 FET_ONLY=["Mathematical Literacy","Technical Mathematics","Physical Sciences","Life Sciences","Agricultural Sciences","Accounting","Business Studies","Economics","Geography","History","Tourism","Consumer Studies","CAT","Information Technology","Engineering Graphics and Design","Visual Arts","Dramatic Arts","Music","Religion Studies","Technical Sciences","Civil Technology","Electrical Technology","Mechanical Technology"]
+PHASES=["Foundation Grade R-3","Intermediate Grade 4-6","Senior Grade 7-9","FET Grade 10-12","All Phases"]
 SUBJECT_ALIASES={"natural science":"Natural Sciences","maths":"Mathematics","math":"Mathematics","egd":"Engineering Graphics and Design","life science":"Life Sciences","life sciences":"Life Sciences","physical science":"Physical Sciences","physical sciences":"Physical Sciences","physcial sciences":"Physical Sciences"}
 def fix_subject(s): return SUBJECT_ALIASES.get(str(s).strip().lower(),str(s).strip())
 def norm_class(c): return "".join(str(c).lower().split())
@@ -71,6 +72,10 @@ def clean_json(x):
 def df_records(df): return clean_json(df.where(pd.notnull(df),"").to_dict("records"))
 def hash_pw(pw): return hashlib.pbkdf2_hmac("sha256",pw.encode(),b"SchoolProSA-v1",100000).hex()
 def check_pw(pw,h): return hmac.compare_digest(hash_pw(pw),h)
+def split_multi(v):
+    if isinstance(v,list): return [str(x).strip() for x in v if str(x).strip()]
+    return [x.strip() for x in str(v or "").split(",") if x.strip()]
+def join_multi(v): return ", ".join(split_multi(v))
 try:
     from supabase import create_client
     _u,_k=secret("SUPABASE_URL"),secret("SUPABASE_SERVICE_KEY")
@@ -124,6 +129,7 @@ def apply_global(d):
         if v.get("allocations"): v["allocations"]=[clean_allocation(a) for a in v["allocations"]]
         if v.get("advisor_subjects"): v["advisor_subjects"]=[fix_subject(s) for s in v["advisor_subjects"]]
         if v.get("learner_subjects"): v["learner_subjects"]=[fix_subject(s) for s in v["learner_subjects"]]
+        v["circuit"]=join_multi(v.get("circuit","")); v["phase"]=join_multi(v.get("phase",""))
     if secret("ADMIN_PASS") and "admin" in st.session_state.users_db:
         st.session_state.users_db["admin"]["pass_hash"]=hash_pw(secret("ADMIN_PASS"))
 def apply_term(d):
@@ -201,8 +207,8 @@ def make_pdf(title,subtitle,headers,rows,footer):
     doc.build(story); buf.seek(0); return buf.getvalue()
 def make_user(pw,role,name,grade="",child="",klass="",school="",circuit="",allocations=None,advisor_subjects=None,phase="",learner_subjects=None):
     return {"pass_hash":hash_pw(pw),"role":role,"name":name,"grade":grade,"child":child,"class":klass,
-    "school":school,"circuit":circuit,"allocations":allocations or [],"advisor_subjects":advisor_subjects or [],
-    "phase":phase,"learner_subjects":learner_subjects or []}
+    "school":school,"circuit":join_multi(circuit),"allocations":allocations or [],"advisor_subjects":advisor_subjects or [],
+    "phase":join_multi(phase),"learner_subjects":learner_subjects or []}
 _now=sa_now(); _default_term="Term 1" if _now.month<=3 else "Term 2" if _now.month<=6 else "Term 3" if _now.month<=9 else "Term 4"
 for k,v in [("user",None),("login_time",0),("failed",0),("locked_until",0),("db_error",""),
     ("announcement","Welcome to SchoolPro SA - Learn, Grow, Shine!"),("subjects",CAPS_SUBJECTS.copy()),
@@ -249,12 +255,21 @@ st.session_state.attendance=[r for r in st.session_state.attendance if _year_ok(
 st.session_state.tasks=[t for t in st.session_state.tasks if _year_ok(t.get("year",YEAR)) and t.get("term",TERM)==TERM]
 st.session_state.tools=[t for t in st.session_state.tools if _year_ok(t.get("year",YEAR)) and t.get("term",TERM)==TERM]
 def schools_for_circuit(circuit):
-    if circuit in CIRCUITS and CIRCUITS[circuit]: return [s for s in CIRCUITS[circuit] if s!="All Schools"]
-    for k,v in CIRCUITS.items():
-        if k.strip().lower()==str(circuit).strip().lower() and v: return [s for s in v if s!="All Schools"]
-    return sorted({v.get("school") for v in st.session_state.users_db.values()
-        if str(v.get("circuit","")).strip().lower()==str(circuit).strip().lower()
-        and v.get("school") and v.get("school")!="All Schools"})
+    # Supports one circuit or many: "eManzana Circuit, Mashishile Circuit"
+    wanted=split_multi(circuit); out=[]
+    for one in wanted:
+        found=[]
+        if one in CIRCUITS and CIRCUITS[one]: found=[s for s in CIRCUITS[one] if s!="All Schools"]
+        else:
+            for k,v in CIRCUITS.items():
+                if k.strip().lower()==one.strip().lower() and v: found=[s for s in v if s!="All Schools"]
+        if not found:
+            found=sorted({v.get("school") for v in st.session_state.users_db.values()
+                if one.strip().lower() in [c.lower() for c in split_multi(v.get("circuit",""))]
+                and v.get("school") and v.get("school")!="All Schools"})
+        for s in found:
+            if s not in out: out.append(s)
+    return out
 def learners_for(klass,school,subject=None):
     out=[]
     for v in st.session_state.users_db.values():
@@ -282,7 +297,7 @@ def people_df(schools,role_filter=None,subject=None):
         if subject and v["role"]=="Teacher" and subject not in [fix_subject(a.split(" | ")[1]) for a in v.get("allocations",[]) if " | " in a]: continue
         linked=", ".join(f"{x['Subject']}: {x['Teacher']}" for x in teachers_for_learner(v) if not subject or x["Subject"]==subject) if v["role"]=="Learner" else ""
         rows.append({"Name":v["name"],"Username":uname,"Role":v["role"],"School":v.get("school",""),
-            "Circuit":v.get("circuit",""),"Class":v.get("grade","") or v.get("class",""),
+            "Circuit":v.get("circuit",""),"Phase":v.get("phase",""),"Class":v.get("grade","") or v.get("class",""),
             "Subjects / Allocation":", ".join(v.get("allocations",[]) or v.get("advisor_subjects",[]) or v.get("learner_subjects",[])),
             "Connected Teachers":linked})
     return pd.DataFrame(rows)
@@ -367,6 +382,10 @@ if not st.session_state.user:
         st.caption("Demo PIN 1234: learner1 teacher1 parent1 principal1 circuit1 advisor1")
     st.stop()
 user=st.session_state.user; role=user["role"]
+# Refresh logged in user from global db so circuit changes apply without re-register
+if user.get("username") in st.session_state.users_db:
+    fresh={k:v for k,v in st.session_state.users_db[user["username"]].items() if k!="pass_hash"}
+    user={"username":user["username"],**fresh}; st.session_state.user=user; role=user["role"]
 st.sidebar.markdown(f"👤 **{html.escape(user['name'])}**"); st.sidebar.write(role)
 if user.get("circuit"): st.sidebar.write("🗺️ "+user["circuit"])
 if user.get("school"): st.sidebar.write("🏫 "+user["school"])
@@ -387,31 +406,37 @@ if role=="Super Admin":
     c.metric("Marks This Term",len(df_long)); d.metric("Attendance This Term",len(st.session_state.attendance))
     new_ann=st.text_input("Announcement",value=st.session_state.announcement,max_chars=120)
     if st.button("UPDATE ANNOUNCEMENT 📢"): st.session_state.announcement=new_ann.strip(); save_state(); st.success("Updated")
-    st.markdown("### 🗺️ Circuits & Schools - Bulk")
-    a,b=st.columns([1,2]); new_circuit=a.text_input("Circuit Name",placeholder="eManzana Circuit")
-    schools_text=b.text_area("Schools - one per line",height=140)
-    if st.button("💾 SAVE CIRCUIT + SCHOOLS"):
-        schools=[s.strip() for s in schools_text.splitlines() if s.strip()]
-        if not new_circuit.strip() or not schools: st.error("Enter circuit and schools.")
-        else: CIRCUITS[new_circuit.strip()]=sorted(set(CIRCUITS.get(new_circuit.strip(),[])+schools)); save_state(); st.rerun()
-    if CIRCUITS:
-        st.dataframe(pd.DataFrame([{"Circuit":c,"School":s} for c,ss in CIRCUITS.items() for s in ss]),use_container_width=True,hide_index=True)
-        a,b,c=st.columns(3); del_circuit=a.selectbox("Delete From Circuit",list(CIRCUITS.keys()))
-        del_school=b.selectbox("School to Delete",CIRCUITS.get(del_circuit,[]))
-        if c.button("🗑️ DELETE SCHOOL") and del_school: CIRCUITS[del_circuit].remove(del_school); save_state(); st.rerun()
-    st.markdown("### 📚 Subjects")
-    x,y=st.columns([3,1]); new_sub=x.text_input("Add custom subject")
-    if y.button("ADD SUBJECT") and new_sub.strip():
-        s=fix_subject(new_sub)
-        if s not in SUBJECTS: st.session_state.subjects.append(s); save_state(); st.rerun()
+    with st.expander("🗺️ Circuits & Schools - Bulk",expanded=False):
+        a,b=st.columns([1,2]); new_circuit=a.text_input("Circuit Name",placeholder="eManzana Circuit")
+        schools_text=b.text_area("Schools - one per line",height=140)
+        if st.button("💾 SAVE CIRCUIT + SCHOOLS"):
+            schools=[s.strip() for s in schools_text.splitlines() if s.strip()]
+            if not new_circuit.strip() or not schools: st.error("Enter circuit and schools.")
+            else: CIRCUITS[new_circuit.strip()]=sorted(set(CIRCUITS.get(new_circuit.strip(),[])+schools)); save_state(); st.rerun()
+        if CIRCUITS:
+            st.dataframe(pd.DataFrame([{"Circuit":c,"School":s} for c,ss in CIRCUITS.items() for s in ss]),use_container_width=True,hide_index=True)
+            a,b,c=st.columns(3); del_circuit=a.selectbox("Delete From Circuit",list(CIRCUITS.keys()))
+            del_school=b.selectbox("School to Delete",CIRCUITS.get(del_circuit,[]))
+            if c.button("🗑️ DELETE SCHOOL") and del_school: CIRCUITS[del_circuit].remove(del_school); save_state(); st.rerun()
+    with st.expander("📚 Subjects",expanded=False):
+        x,y=st.columns([3,1]); new_sub=x.text_input("Add custom subject")
+        if y.button("ADD SUBJECT") and new_sub.strip():
+            s=fix_subject(new_sub)
+            if s not in SUBJECTS: st.session_state.subjects.append(s); save_state(); st.rerun()
     st.markdown("### ➕ Register Participant")
     if CIRCUITS:
         nr=st.selectbox("Role",["Learner","Parent","Teacher","Principal","Circuit Manager","Subject Advisor"],key="reg_role")
         a,b=st.columns(2); nu=a.text_input("Username",key="reg_user").strip().lower()
         npw=a.text_input("PIN / Password",type="password",key="reg_pw"); nn=a.text_input("Full Name",key="reg_name").strip()
-        reg_circuit=b.selectbox("Circuit",list(CIRCUITS.keys()),key="reg_circuit")
+        if nr in ["Circuit Manager","Subject Advisor"]:
+            reg_circuits=b.multiselect("Circuits - select ALL covered",list(CIRCUITS.keys()),key="reg_circuits_multi")
+        else:
+            one=b.selectbox("Circuit",list(CIRCUITS.keys()),key="reg_circuit"); reg_circuits=[one] if one else []
+        reg_circuit=join_multi(reg_circuits)
         reg_school=""; ng=""; nc=""; adv_subs=[]; adv_phase=""; learner_subs=[]
-        if nr in ["Learner","Parent","Teacher","Principal"]: reg_school=b.selectbox("School",CIRCUITS.get(reg_circuit,[]),key="reg_school")
+        if nr in ["Learner","Parent","Teacher","Principal"]:
+            school_options=schools_for_circuit(reg_circuit)
+            reg_school=b.selectbox("School",school_options,key="reg_school") if school_options else ""
         if nr=="Learner":
             ng=b.text_input("Grade/Class e.g. Grade 10A",key="reg_grade")
             learner_subs=st.multiselect("📚 Learner Subjects",subjects_for_class(ng,SUBJECTS) if ng.strip() else [],key=f"reg_learner_subs_{norm_class(ng)}")
@@ -421,7 +446,7 @@ if role=="Super Admin":
         if nr=="Parent": nc=b.text_input("Child Name",key="reg_child")
         if nr=="Subject Advisor":
             adv_subs=b.multiselect("Advisor Subject(s)",SUBJECTS,key="reg_adv_subs")
-            adv_phase=b.selectbox("Phase",["Foundation Grade R-3","Intermediate Grade 4-6","Senior Grade 7-9","FET Grade 10-12","All Phases"],key="reg_phase")
+            adv_phase=join_multi(b.multiselect("Phase(s) - select ALL",PHASES,key="reg_phases"))
         if nr=="Teacher":
             a,b,c=st.columns([1,2,1]); alloc_class=a.text_input("Allocation Class",key="alloc_class")
             alloc_subs=b.multiselect("Subjects for this class only",subjects_for_class(alloc_class,SUBJECTS) if alloc_class.strip() else [],key="alloc_subs")
@@ -436,47 +461,89 @@ if role=="Super Admin":
         if st.button("ADD PARTICIPANT ✅"):
             if not nu or not nn or len(npw)<4: st.error("Username, name, PIN 4+ required.")
             elif nu in users: st.error("Username exists.")
+            elif not reg_circuits: st.error("Select circuit(s).")
             elif nr=="Teacher" and not st.session_state.pending_alloc: st.error("Build allocation first.")
             elif nr=="Subject Advisor" and not adv_subs: st.error("Select advisor subject(s).")
+            elif nr=="Subject Advisor" and not adv_phase: st.error("Select advisor phase(s).")
             elif nr=="Learner" and (not ng.strip() or not learner_subs): st.error("Enter grade and learner subjects.")
             else:
                 alloc=st.session_state.pending_alloc.copy() if nr=="Teacher" else []
                 klass=", ".join(sorted({x.split(" | ")[0] for x in alloc}))
                 users[nu]=make_user(npw,nr,nn,ng.strip(),nc,klass,reg_school,reg_circuit,alloc,adv_subs,adv_phase,learner_subs)
                 st.session_state.pending_alloc=[]; save_state(); st.success(f"Added {nn}")
-    st.markdown("### 👥 All Users - Live"); st.dataframe(people_df(None),use_container_width=True,hide_index=True)
-    st.markdown("### ✏️ Edit Learner Subjects")
-    learners_db={k:v for k,v in users.items() if v["role"]=="Learner"}
-    if learners_db:
-        sel_learner=st.selectbox("Select Learner",list(learners_db.keys()),
-            format_func=lambda k:f"{learners_db[k]['name']} ({k}) - {learners_db[k].get('grade','')} - {learners_db[k].get('school','')}")
-        lv=learners_db[sel_learner]; allowed=subjects_for_class(lv.get("grade",""),SUBJECTS)
-        current=[fix_subject(s) for s in lv.get("learner_subjects",[]) if fix_subject(s) in allowed]
-        new_subs=st.multiselect("Learner Subjects",allowed,default=current,key=f"edit_learner_subs_{sel_learner}")
-        if st.button("💾 SAVE LEARNER SUBJECTS") and new_subs:
-            users[sel_learner]["learner_subjects"]=new_subs; save_state(); st.rerun()
-    st.markdown("### ✏️ Edit Teacher Allocation")
-    teachers={k:v for k,v in users.items() if v["role"]=="Teacher"}
-    if teachers:
-        sel_teacher=st.selectbox("Select Teacher",list(teachers.keys()),format_func=lambda k:f"{teachers[k]['name']} ({k}) - {teachers[k].get('school','')}")
-        current_alloc=[clean_allocation(x) for x in (teachers[sel_teacher].get("allocations",[]) or [])]
-        keep_alloc=st.multiselect("Keep correct",current_alloc,default=[x for x in current_alloc if valid_allocation(x)],key=f"keep_{sel_teacher}")
-        a,b=st.columns([1,2]); edit_class=a.text_input("Add Class",key=f"ec_{sel_teacher}")
-        edit_subs=b.multiselect("Add Subjects",subjects_for_class(edit_class,SUBJECTS) if edit_class.strip() else [],key=f"es_{sel_teacher}")
-        final_alloc=sorted(set(keep_alloc+([f"{edit_class.strip()} | {fix_subject(s)}" for s in edit_subs] if edit_class.strip() else [])))
-        st.info("Final: "+(", ".join(final_alloc) if final_alloc else "None"))
-        if st.button("💾 SAVE ALLOCATION",key=f"sa_{sel_teacher}") and final_alloc:
-            users[sel_teacher]["allocations"]=final_alloc
-            users[sel_teacher]["class"]=", ".join(sorted({x.split(" | ")[0] for x in final_alloc})); save_state(); st.rerun()
-    a,b=st.columns(2)
-    with a:
-        du=st.selectbox("Delete User",[""]+[k for k in users if k!="admin"])
-        if st.button("DELETE USER 🗑️") and du: del users[du]; save_state(); st.rerun()
-    with b:
-        cu=st.selectbox("Reset PIN For",[""]+list(users.keys())); cp=st.text_input("New PIN",type="password")
-        if st.button("RESET PIN 🔑") and cu and len(cp)>=4: users[cu]["pass_hash"]=hash_pw(cp); save_state(); st.success("PIN reset")
-    st.markdown(f"### 📋 Marks - {YEAR} {TERM} Only"); st.dataframe(df_long,use_container_width=True,hide_index=True)
-    show_atp(st.session_state.atp); st.dataframe(fees_df,use_container_width=True,hide_index=True)
+    # MANAGE USERS: hidden, search first, edit selected only
+    with st.expander("👥 Manage Users - search when changes needed",expanded=False):
+        all_people=people_df(None)
+        a,b=st.columns([2,1])
+        search=a.text_input("Search name, username, school, circuit, subject",key="manage_search").strip().lower()
+        role_filter=b.selectbox("Role",["All","Learner","Parent","Teacher","Principal","Circuit Manager","Subject Advisor"],key="manage_role")
+        filtered=all_people.copy()
+        if role_filter!="All" and len(filtered): filtered=filtered[filtered["Role"]==role_filter]
+        if search and len(filtered):
+            filtered=filtered[filtered.astype(str).apply(lambda row: search in " ".join(row).lower(),axis=1)]
+        if not search and role_filter=="All":
+            st.info("Type a name e.g. Thandi, or choose a role. Users are hidden until you search.")
+        else:
+            st.write(f"{len(filtered)} user(s) found")
+            if len(filtered):
+                st.dataframe(filtered,use_container_width=True,hide_index=True)
+                sel_user=st.selectbox("Select user to edit",filtered["Username"].tolist(),
+                    format_func=lambda k:f"{users[k]['name']} ({k}) - {users[k]['role']}",key="manage_sel_user")
+                uv=users[sel_user]
+                st.markdown(f"#### ✏️ Edit {uv['name']} - {uv['role']}")
+                new_name=st.text_input("Full Name",value=uv.get("name",""),key=f"edit_name_{sel_user}")
+                if uv["role"] in ["Circuit Manager","Subject Advisor"]:
+                    current_circuits=[c for c in split_multi(uv.get("circuit","")) if c in CIRCUITS]
+                    new_circuits=st.multiselect("Circuits - select ALL covered",list(CIRCUITS.keys()),default=current_circuits,key=f"edit_circuits_{sel_user}")
+                else:
+                    current=[c for c in split_multi(uv.get("circuit","")) if c in CIRCUITS]
+                    one=st.selectbox("Circuit",list(CIRCUITS.keys()),index=list(CIRCUITS.keys()).index(current[0]) if current else 0,key=f"edit_circuit_{sel_user}")
+                    new_circuits=[one]
+                new_school=uv.get("school","")
+                if uv["role"] in ["Learner","Parent","Teacher","Principal"]:
+                    opts=schools_for_circuit(join_multi(new_circuits))
+                    if opts: new_school=st.selectbox("School",opts,index=opts.index(new_school) if new_school in opts else 0,key=f"edit_school_{sel_user}")
+                new_phase=uv.get("phase",""); new_adv_subs=uv.get("advisor_subjects",[])
+                if uv["role"]=="Subject Advisor":
+                    new_adv_subs=st.multiselect("Advisor Subject(s)",SUBJECTS,default=[s for s in new_adv_subs if s in SUBJECTS],key=f"edit_adv_subs_{sel_user}")
+                    new_phase=join_multi(st.multiselect("Phase(s)",PHASES,default=[p for p in split_multi(new_phase) if p in PHASES],key=f"edit_phases_{sel_user}"))
+                new_learner_subs=uv.get("learner_subjects",[]); new_grade=uv.get("grade","")
+                if uv["role"]=="Learner":
+                    new_grade=st.text_input("Grade/Class",value=new_grade,key=f"edit_grade_{sel_user}")
+                    allowed=subjects_for_class(new_grade,SUBJECTS)
+                    new_learner_subs=st.multiselect("Learner Subjects",allowed,default=[s for s in new_learner_subs if s in allowed],key=f"edit_learner_subs_{sel_user}")
+                a,b,c=st.columns(3)
+                if a.button("💾 SAVE USER CHANGES",key=f"save_user_{sel_user}"):
+                    if not new_circuits: st.error("Select circuit(s).")
+                    elif uv["role"]=="Subject Advisor" and (not new_adv_subs or not new_phase): st.error("Select subject(s) and phase(s).")
+                    else:
+                        users[sel_user].update({"name":new_name.strip(),"circuit":join_multi(new_circuits),"school":new_school,
+                            "phase":new_phase,"advisor_subjects":new_adv_subs,"learner_subjects":new_learner_subs,"grade":new_grade})
+                        save_state(); st.success("Saved"); st.rerun()
+                new_pin=b.text_input("New PIN",type="password",key=f"pin_{sel_user}")
+                if b.button("RESET PIN 🔑",key=f"reset_pin_{sel_user}") and len(new_pin)>=4:
+                    users[sel_user]["pass_hash"]=hash_pw(new_pin); save_state(); st.success("PIN reset")
+                if c.button("DELETE USER 🗑️",key=f"del_user_{sel_user}"):
+                    del users[sel_user]; save_state(); st.rerun()
+    with st.expander("✏️ Edit Teacher Allocation",expanded=False):
+        teachers={k:v for k,v in users.items() if v["role"]=="Teacher"}
+        if teachers:
+            t_search=st.text_input("Search teacher",key="teacher_search").strip().lower()
+            t_keys=[k for k,v in teachers.items() if not t_search or t_search in (k+" "+v["name"]+" "+v.get("school","")).lower()]
+            if t_keys:
+                sel_teacher=st.selectbox("Select Teacher",t_keys,format_func=lambda k:f"{teachers[k]['name']} ({k}) - {teachers[k].get('school','')}")
+                current_alloc=[clean_allocation(x) for x in (teachers[sel_teacher].get("allocations",[]) or [])]
+                keep_alloc=st.multiselect("Keep correct",current_alloc,default=[x for x in current_alloc if valid_allocation(x)],key=f"keep_{sel_teacher}")
+                a,b=st.columns([1,2]); edit_class=a.text_input("Add Class",key=f"ec_{sel_teacher}")
+                edit_subs=b.multiselect("Add Subjects",subjects_for_class(edit_class,SUBJECTS) if edit_class.strip() else [],key=f"es_{sel_teacher}")
+                final_alloc=sorted(set(keep_alloc+([f"{edit_class.strip()} | {fix_subject(s)}" for s in edit_subs] if edit_class.strip() else [])))
+                st.info("Final: "+(", ".join(final_alloc) if final_alloc else "None"))
+                if st.button("💾 SAVE ALLOCATION",key=f"sa_{sel_teacher}") and final_alloc:
+                    users[sel_teacher]["allocations"]=final_alloc
+                    users[sel_teacher]["class"]=", ".join(sorted({x.split(" | ")[0] for x in final_alloc})); save_state(); st.rerun()
+    with st.expander(f"📋 Marks / ATP / Fees - {YEAR} {TERM} Only",expanded=False):
+        st.dataframe(df_long,use_container_width=True,hide_index=True)
+        show_atp(st.session_state.atp); st.dataframe(fees_df,use_container_width=True,hide_index=True)
 
 elif role=="Teacher":
     my_school=user.get("school",SCHOOL); alloc=valid_alloc
@@ -678,7 +745,8 @@ elif role=="Principal":
     b.metric("Teachers",int((school_people["Role"]=="Teacher").sum()) if len(school_people) else 0)
     c.metric(f"Average {TERM}",f"{school_summary['Average'].mean():.1f}%" if len(school_summary) else "0%")
     d.metric("Fees Owed",f"R{pd.to_numeric(school_fees['Balance'],errors='coerce').fillna(0).sum():,.0f}" if len(school_fees) else "R0")
-    st.dataframe(school_people,use_container_width=True,hide_index=True)
+    with st.expander("👥 School People - click to open",expanded=False):
+        st.dataframe(school_people,use_container_width=True,hide_index=True)
     st.markdown(f"### 📋 Marks - {YEAR} {TERM}"); st.dataframe(school_marks,use_container_width=True,hide_index=True)
     if st.session_state.attendance:
         adf=pd.DataFrame(st.session_state.attendance).fillna(""); adf=adf[adf["School"]==my_school]
